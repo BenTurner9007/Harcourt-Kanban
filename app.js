@@ -1,104 +1,84 @@
-/* Harcourt Kanban: a small shared board for house jobs. */
+/* Lunchbox: plan lunches, and a snack check-in button. */
 (() => {
   "use strict";
 
-  const CFG = window.HARCOURT_CONFIG;
+  const CFG = window.LUNCHBOX_CONFIG;
   const $ = (id) => document.getElementById(id);
   const DEMO = !CFG.SUPABASE_URL || !CFG.SUPABASE_ANON_KEY;
 
-  // ---------- Data stores ----------
+  // Tiny element builder: h("div", { className: "x", onclick }, "text", child)
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === "style") el.style.cssText = v;
+      else if (k.startsWith("aria-") || k.startsWith("data-")) el.setAttribute(k, v);
+      else el[k] = v;
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+    return el;
+  }
 
-  // Demo store: cards live in this browser only.
+  // replaceChildren, skipping empty slots.
+  const fill = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
+
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
+    : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === "x" ? r : (r & 3) | 8).toString(16);
+      }));
+  function localGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+  function localSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
+  function localDel(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
+
+  // ---------- Data stores ----------
+  // Tables: recipes, lunches, cravings, snack_options. Every row has a user_id.
+
   const LocalStore = {
-    key: "harcourt-cards",
-    async signedIn() { return true; },
-    async list() {
-      try { return JSON.parse(localStorage.getItem(this.key)) || []; } catch { return []; }
+    userId: "demo",
+    async init() { return true; },
+    key: (t) => "lunchbox-" + t,
+    async list(t) { try { return JSON.parse(localStorage.getItem(this.key(t))) || []; } catch { return []; } },
+    async upsert(t, rows) {
+      const all = await this.list(t);
+      for (const row of [].concat(rows)) {
+        const i = all.findIndex((r) => r.id === row.id || (t === "lunches" && r.day === row.day));
+        if (i >= 0) all[i] = { ...all[i], ...row, id: all[i].id }; else all.push(row);
+      }
+      localStorage.setItem(this.key(t), JSON.stringify(all));
     },
-    async save(card) {
-      const cards = await this.list();
-      const i = cards.findIndex((c) => c.id === card.id);
-      if (i >= 0) cards[i] = card; else cards.push(card);
-      localStorage.setItem(this.key, JSON.stringify(cards));
+    async remove(t, ids) {
+      const all = (await this.list(t)).filter((r) => !ids.includes(r.id));
+      localStorage.setItem(this.key(t), JSON.stringify(all));
     },
-    async saveMany(list) {
-      for (const c of list) await this.save(c);
-    },
-    async remove(ids) {
-      const cards = (await this.list()).filter((c) => !ids.includes(c.id));
-      localStorage.setItem(this.key, JSON.stringify(cards));
-    },
-    subscribe() {},
-    async signOut() {},
-    // Demo photos are kept small and stored inside the card itself.
-    photoMax: 800,
-    async uploadPhoto(cardId, blob) {
-      return await new Promise((res, rej) => {
-        const r = new FileReader();
-        r.onload = () => res(r.result);
-        r.onerror = () => rej(r.error);
-        r.readAsDataURL(blob);
-      });
-    },
-    async photoUrls(paths) { return Object.fromEntries(paths.map((p) => [p, p])); },
-    async removePhotos() {}
+    async signOut() {}
   };
 
-  // Shared store: cards live in Supabase, changes stream in live.
   function makeSupabaseStore() {
     const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
       auth: { persistSession: true, autoRefreshToken: true }
     });
+    const check = ({ data, error }) => { if (error) throw error; return data; };
     return {
-      async signedIn() {
+      userId: null,
+      async init() {
         const { data } = await sb.auth.getSession();
-        return !!data.session;
+        this.userId = data.session?.user?.id || null;
+        return !!this.userId;
       },
       async signIn(email, password) {
-        const { error } = await sb.auth.signInWithPassword({ email, password });
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
         if (error) throw error;
+        this.userId = data.user.id;
       },
-      async list() {
-        const { data, error } = await sb.from("cards").select("*");
-        if (error) throw error;
-        return data;
+      async list(t) { return check(await sb.from(t).select("*")); },
+      async upsert(t, rows) {
+        const list = [].concat(rows).map((r) => ({ ...r, user_id: this.userId }));
+        const opts = t === "lunches" ? { onConflict: "user_id,day" } : undefined;
+        check(await sb.from(t).upsert(list, opts));
       },
-      async save(card) {
-        const { error } = await sb.from("cards").upsert(card);
-        if (error) throw error;
-      },
-      async saveMany(list) {
-        const { error } = await sb.from("cards").upsert(list);
-        if (error) throw error;
-      },
-      async remove(ids) {
-        const { error } = await sb.from("cards").delete().in("id", ids);
-        if (error) throw error;
-      },
-      subscribe(onChange) {
-        sb.channel("cards")
-          .on("postgres_changes", { event: "*", schema: "public", table: "cards" }, onChange)
-          .subscribe((status) => setSync(status === "SUBSCRIBED" ? "ok" : "", status));
-      },
-      async signOut() { await sb.auth.signOut(); },
-      // Photos live in a private Supabase Storage bucket called "photos".
-      photoMax: 1600,
-      async uploadPhoto(cardId, blob) {
-        const path = `${cardId}/${uuid()}.jpg`;
-        const { error } = await sb.storage.from("photos").upload(path, blob, { contentType: "image/jpeg" });
-        if (error) throw error;
-        return path;
-      },
-      async photoUrls(paths) {
-        const { data, error } = await sb.storage.from("photos").createSignedUrls(paths, 3600);
-        if (error) throw error;
-        const out = {};
-        for (const d of data) if (d.signedUrl) out[d.path] = d.signedUrl;
-        return out;
-      },
-      async removePhotos(paths) {
-        if (paths.length) await sb.storage.from("photos").remove(paths);
-      }
+      async remove(t, ids) { if (ids.length) check(await sb.from(t).delete().in("id", ids)); },
+      async signOut() { await sb.auth.signOut(); }
     };
   }
 
@@ -106,29 +86,11 @@
 
   // ---------- State ----------
 
-  let cards = [];
-  const ASSIGNING = CFG.PEOPLE.length > 0;
-  let filter = ASSIGNING ? (localGet("harcourt-filter") || "all") : "all";
-  let sizeFilter = localGet("harcourt-size") || "any";
-  // "week" = This week, "all" = All rooms, otherwise a room name.
-  let room = localGet("harcourt-room") || "week";
-  if (room !== "all" && room !== "week" && !CFG.ROOMS.includes(room)) room = "week";
-
-  const SIZES = [
-    { id: "quick", name: "Quick", long: "Quick (15 min or less)" },
-    { id: "hour",  name: "About an hour", long: "About an hour" },
-    { id: "big",   name: "Big job", long: "Big job (half a day or more)" }
-  ];
-  const REPEATS = {
-    weekly: "weekly", fortnightly: "fortnightly", monthly: "monthly",
-    quarterly: "every 3 months", "6-monthly": "every 6 months", yearly: "yearly"
-  };
-  const WEEK_DAYS = 7;
-  let activeCol = CFG.COLUMNS[0].id;
-  let editing = null;
-
-  function localGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
-  function localSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
+  let recipes = [], lunches = [], cravings = [], snacks = [];
+  let view = localGet("lunchbox-view") || "lunches";
+  let weekStart;
+  let pickingDay = null;
+  let editingRecipe = null;
 
   function setSync(state, title) {
     const el = $("sync");
@@ -138,7 +100,8 @@
 
   async function refresh() {
     try {
-      cards = await store.list();
+      [recipes, lunches, cravings, snacks] = await Promise.all(
+        ["recipes", "lunches", "cravings", "snack_options"].map((t) => store.list(t)));
       setSync("ok", "Up to date");
     } catch (e) {
       setSync("err", "Could not load: " + e.message);
@@ -146,723 +109,524 @@
     render();
   }
 
-  // ---------- Helpers ----------
-
-  const pad = (n) => String(n).padStart(2, "0");
-  const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const today = () => isoDate(new Date());
-  const daysFromToday = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoDate(d); };
-  const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
-    : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
-        const r = (Math.random() * 16) | 0;
-        return (c === "x" ? r : (r & 3) | 8).toString(16);
-      }));
-  const category = (id) => CFG.CATEGORIES.find((c) => c.id === id);
-  const roomColour = (r) => (CFG.ROOM_COLOURS || {})[r] || CFG.WHOLE_HOUSE_COLOUR || "#1e293b";
-
-  function friendlyDate(iso) {
-    const d = new Date(iso + "T00:00:00");
-    const diff = Math.round((d - new Date(today() + "T00:00:00")) / 86400000);
-    if (diff === 0) return "Today";
-    if (diff === 1) return "Tomorrow";
-    if (diff === -1) return "Yesterday";
-    const opts = { weekday: "short", day: "numeric", month: "short" };
-    if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
-    return d.toLocaleDateString("en-GB", opts);
-  }
-
-  function nextDue(iso, repeat) {
-    const d = new Date((iso || today()) + "T00:00:00");
-    if (repeat === "weekly") d.setDate(d.getDate() + 7);
-    if (repeat === "fortnightly") d.setDate(d.getDate() + 14);
-    if (repeat === "monthly") d.setMonth(d.getMonth() + 1);
-    if (repeat === "quarterly") d.setMonth(d.getMonth() + 3);
-    if (repeat === "6-monthly") d.setMonth(d.getMonth() + 6);
-    if (repeat === "yearly") d.setFullYear(d.getFullYear() + 1);
-    return isoDate(d);
-  }
-
-  // Next time a given month/day comes round (today counts).
-  function nextOccurrence(month, day) {
-    const now = new Date();
-    let d = new Date(now.getFullYear(), month - 1, day);
-    if (isoDate(d) < today()) d = new Date(now.getFullYear() + 1, month - 1, day);
-    return isoDate(d);
-  }
-
-  // Is this job part of "This week"?
-  function inWeek(card) {
-    if (card.status === "done") {
-      return !!card.done_at && card.done_at >= new Date(Date.now() - WEEK_DAYS * 86400000).toISOString();
-    }
-    if (card.status === "doing") return true;
-    return !!card.due && card.due <= daysFromToday(WEEK_DAYS);
-  }
-
-  function inRoom(card, r = room) {
-    if (r === "week") return inWeek(card);
-    return r === "all" || card.room === r;
-  }
-
-  function visible(card) {
-    if (!inRoom(card)) return false;
-    if (sizeFilter !== "any" && card.size !== sizeFilter) return false;
-    if (filter === "all") return true;
-    return card.assignee === filter || card.assignee === "Both";
-  }
-
-  const roomTitle = (r) => r === "week" ? "This week" : r === "all" ? "All rooms" : r;
-
-  function sortCards(list, colId) {
-    if (colId === "done") return list.sort((a, b) => (b.done_at || "").localeCompare(a.done_at || ""));
-    return list.sort((a, b) =>
-      (a.due || "9999").localeCompare(b.due || "9999") ||
-      (a.created_at || "").localeCompare(b.created_at || ""));
-  }
-
-  // ---------- Rendering ----------
-
-  function renderFilters() {
-    const wrap = $("filters");
-    wrap.replaceChildren();
-    const opts = ASSIGNING ? [["all", "Everyone"], ...CFG.PEOPLE.map((p) => [p, p])] : [];
-    for (const [val, label] of opts) {
-      const b = document.createElement("button");
-      b.className = "chip";
-      b.textContent = label;
-      b.setAttribute("aria-pressed", String(filter === val));
-      b.onclick = () => { filter = val; localSet("harcourt-filter", val); render(); };
-      wrap.append(b);
-    }
-    if (ASSIGNING) wrap.append(Object.assign(document.createElement("span"), { className: "chip-divider" }));
-    for (const [val, label] of [["any", "Any length"], ...SIZES.map((z) => [z.id, z.name])]) {
-      const b = document.createElement("button");
-      b.className = "chip";
-      b.textContent = label;
-      b.setAttribute("aria-pressed", String(sizeFilter === val));
-      b.onclick = () => { sizeFilter = val; localSet("harcourt-size", val); render(); };
-      wrap.append(b);
-    }
-  }
-
-  function renderRooms() {
-    $("roomName").textContent = roomTitle(room);
-    $("roomBtn").style.setProperty("--room", CFG.ROOMS.includes(room) ? roomColour(room) : "");
-    const here = cards.filter((c) => c.status !== "done" && inRoom(c));
-    const lateHere = here.filter((c) => c.due && c.due < today()).length;
-    const todayHere = here.filter((c) => c.due === today()).length;
-    const stats = $("roomStats");
-    stats.replaceChildren();
-    const pill = (text, cls) => Object.assign(document.createElement("span"), { className: "pill " + (cls || ""), textContent: text });
-    if (lateHere) stats.append(pill(`${lateHere} late`, "late"));
-    if (todayHere) stats.append(pill(`${todayHere} today`, "today"));
-    stats.append(pill(`${here.length} to do`));
-    const open = (r) => cards.filter((c) => c.status !== "done" && inRoom(c, r)).length;
-    const overdue = cards.filter((c) => c.status !== "done" && c.due && c.due < today()).length;
-    const grid = $("roomGrid");
-    grid.replaceChildren();
-    for (const r of ["week", "all", ...CFG.ROOMS]) {
-      const b = document.createElement("button");
-      if (r === "all" || r === "week") b.className = r;
-      else { b.classList.add("swatch"); b.style.setProperty("--room", roomColour(r)); }
-      b.setAttribute("aria-current", String(r === room));
-      const name = document.createElement("span");
-      name.textContent = roomTitle(r);
-      const n = document.createElement("span");
-      n.className = "n";
-      const count = open(r);
-      n.textContent = count ? count + " to do" : "";
-      if (r === "week" && overdue) { n.textContent += ` · ${overdue} overdue`; n.classList.add("alert"); }
-      b.append(name, n);
-      b.onclick = () => {
-        room = r; localSet("harcourt-room", r);
-        activeCol = CFG.COLUMNS[0].id;
-        $("rooms").close(); render();
-      };
-      grid.append(b);
-    }
-  }
-
-  function render() {
-    renderRooms();
-    renderFilters();
-    const tabs = $("tabs");
-    const board = $("board");
-    tabs.replaceChildren();
-    board.replaceChildren();
-
-    CFG.COLUMNS.forEach((col, i) => {
-      const list = sortCards(cards.filter((c) => c.status === col.id && visible(c)), col.id);
-
-      const tab = document.createElement("button");
-      tab.className = "tab";
-      tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(activeCol === col.id));
-      tab.innerHTML = `${col.name} <span class="count">${list.length}</span>`;
-      tab.onclick = () => {
-        activeCol = col.id;
-        board.children[i].scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
-        updateTabs();
-      };
-      tabs.append(tab);
-
-      const section = document.createElement("section");
-      section.className = "column";
-      section.dataset.col = col.id;
-      const h = document.createElement("h2");
-      h.append(col.name, Object.assign(document.createElement("span"), { className: "count", textContent: list.length }));
-      section.append(h);
-      if (!list.length) {
-        const p = document.createElement("p");
-        p.className = "empty";
-        p.textContent = col.id === "done" ? (room === "week" ? "Nothing finished this week yet." : "Nothing finished yet.")
-          : room === "week" ? "Nothing due this week. Enjoy it."
-          : room === "all" ? "Nothing here. Nice." : `Nothing to do in the ${room.toLowerCase()}. Nice.`;
-        section.append(p);
-      }
-      list.forEach((c) => section.append(renderCard(c, i)));
-      board.append(section);
-    });
-
-    loadPhotos(board);
-
-    // Keep the current column in view after re-render.
-    const idx = CFG.COLUMNS.findIndex((c) => c.id === activeCol);
-    board.scrollLeft = idx * board.clientWidth;
-  }
-
-  function updateTabs() {
-    [...$("tabs").children].forEach((t, i) =>
-      t.setAttribute("aria-selected", String(CFG.COLUMNS[i].id === activeCol)));
-  }
-
-  function renderCard(c, colIndex) {
-    const el = document.createElement("article");
-    el.className = "card" + (c.status === "done" ? " done" : "");
-    const cat = category(c.category);
-    el.style.setProperty("--cat", roomColour(c.room));
-
-    // Coloured strip in the room's colour: room name, plus the job type.
-    const strip = document.createElement("div");
-    strip.className = "strip";
-    strip.append(c.room || "Whole house");
-    if (cat) strip.append(Object.assign(document.createElement("span"), { className: "room", textContent: cat.name }));
-
-    const title = document.createElement("div");
-    title.className = "title";
-    title.textContent = c.title;
-
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    if (ASSIGNING && c.assignee) {
-      const who = document.createElement("span");
-      const dot = document.createElement("span");
-      dot.className = "who";
-      dot.textContent = c.assignee === "Both" ? "★" : c.assignee[0].toUpperCase();
-      who.append(dot, " ", c.assignee);
-      meta.append(who);
-    }
-    if (c.due && c.status !== "done") {
-      const due = document.createElement("span");
-      const t = today();
-      if (c.due < t) {
-        const days = Math.round((new Date(t + "T00:00:00") - new Date(c.due + "T00:00:00")) / 86400000);
-        due.className = "pill late";
-        due.textContent = `Late · ${days} day${days === 1 ? "" : "s"}`;
-      } else if (c.due === t) {
-        due.className = "pill today";
-        due.textContent = "Today";
-      } else {
-        due.textContent = "Due " + friendlyDate(c.due);
-      }
-      meta.append(due);
-    }
-    const size = SIZES.find((z) => z.id === c.size);
-    if (size) meta.append(Object.assign(document.createElement("span"), { textContent: "⏱ " + size.name }));
-    if (c.repeat) meta.append(Object.assign(document.createElement("span"), { textContent: "↻ " + (REPEATS[c.repeat] || c.repeat) }));
-
-    const move = document.createElement("button");
-    move.className = "move";
-    const last = colIndex === CFG.COLUMNS.length - 1;
-    const finishing = CFG.COLUMNS[colIndex + 1]?.id === "done";
-    move.textContent = last ? "↩" : finishing ? "✓" : "→";
-    if (last) move.classList.add("back");
-    else if (finishing) move.classList.add("finish");
-    move.setAttribute("aria-label", last ? "Move back to To do" : "Move to " + CFG.COLUMNS[colIndex + 1].name);
-    move.onclick = (e) => {
-      e.stopPropagation();
-      moveTo(c, last ? CFG.COLUMNS[0].id : CFG.COLUMNS[colIndex + 1].id);
-    };
-
-    el.append(strip, title, move, meta);
-    if (!meta.childElementCount) meta.remove();
-    const steps = Array.isArray(c.checklist) ? c.checklist : [];
-    if (steps.length) {
-      const doneSteps = steps.filter((s) => s.done).length;
-      const prog = document.createElement("div");
-      prog.className = "progress";
-      const bar = document.createElement("div");
-      bar.className = "bar";
-      const fill = document.createElement("span");
-      fill.style.width = Math.round((doneSteps / steps.length) * 100) + "%";
-      bar.append(fill);
-      const line = document.createElement("div");
-      line.className = "next";
-      const nextStep = steps.find((s) => !s.done);
-      line.append(`☑ ${doneSteps}/${steps.length}`);
-      if (nextStep && c.status !== "done") {
-        const b = document.createElement("b");
-        b.textContent = nextStep.text;
-        line.append(" · Next: ", b);
-      }
-      prog.append(bar, line);
-      el.append(prog);
-    }
-    const photos = Array.isArray(c.photos) ? c.photos : [];
-    if (photos.length) {
-      const row = document.createElement("div");
-      row.className = "thumbs";
-      photos.slice(0, 3).forEach((path, i) => {
-        const box = document.createElement("span");
-        const img = document.createElement("img");
-        img.alt = "";
-        img.loading = "lazy";
-        img.dataset.path = path;
-        box.append(img);
-        if (i === 2 && photos.length > 3) {
-          box.append(Object.assign(document.createElement("span"), { className: "more", textContent: "+" + (photos.length - 3) }));
-        }
-        row.append(box);
-      });
-      el.append(row);
-    }
-    if (c.notes) {
-      const n = document.createElement("div");
-      n.className = "notes";
-      n.textContent = c.notes;
-      el.append(n);
-    }
-    el.onclick = () => openEditor(c);
-    return el;
-  }
-
-  // ---------- Actions ----------
-
-  async function persist(card) {
-    // Update the screen straight away, then save.
-    const i = cards.findIndex((c) => c.id === card.id);
-    if (i >= 0) cards[i] = card; else cards.push(card);
+  async function save(table, rows, local) {
+    local();
     render();
     try {
-      await store.save(card);
+      await store.upsert(table, rows);
       setSync("ok", "Saved");
     } catch (e) {
       setSync("err", "Not saved: " + e.message);
-      alert("Couldn't save that change. Check your connection and try again.\n\n" + e.message);
+      alert("Couldn't save that. Check your connection and try again.\n\n" + e.message);
       refresh();
     }
   }
 
-  async function moveTo(card, status) {
-    const updated = { ...card, status };
-    if (status === "done") {
-      updated.done_at = new Date().toISOString();
-      if (card.repeat) {
-        // Make the next one, and stop this one repeating again.
-        await persist({
-          ...card, id: uuid(), status: CFG.COLUMNS[0].id, done_at: null,
-          checklist: (card.checklist || []).map((s) => ({ ...s, done: false })),
-          photos: [],
-          due: nextDue(card.due, card.repeat), created_at: new Date().toISOString()
-        });
-        updated.repeat = "";
-      }
-    } else {
-      updated.done_at = null;
-    }
-    await persist(updated);
-  }
-
-  function fillSelect(sel, options) {
-    sel.replaceChildren(...options.map(([v, label]) => new Option(label, v)));
-  }
-
-  function openEditor(card) {
-    editing = card;
-    $("editTitle").textContent = card ? "Edit job" : "New job";
-    $("fTitle").value = card?.title || "";
-    $("fNotes").value = card?.notes || "";
-    draftSteps = (card?.checklist || []).map((s) => ({ ...s }));
-    edit = { id: card?.id || uuid(), photos: [...(card?.photos || [])], uploaded: [], pending: [], uploading: 0, saved: false };
-    setPhotoStatus("");
-    renderPhotos();
-    $("newStep").value = "";
-    renderSteps();
-    $("fAssignee").value = card?.assignee || "";
-    $("fCategory").value = card?.category || "";
-    $("fRoom").value = card ? (card.room || "") : (CFG.ROOMS.includes(room) ? room : "");
-    $("fSize").value = card ? (card.size || "") : (sizeFilter === "any" ? "" : sizeFilter);
-    // New jobs added from "This week" are due today, so they show up there.
-    $("fDue").value = card ? (card.due || "") : (room === "week" ? today() : "");
-    $("fRepeat").value = card?.repeat || "";
-    $("fStatus").value = card?.status || activeCol;
-    $("deleteBtn").hidden = !card;
-    $("editor").showModal();
-    if (!card) $("fTitle").focus();
-  }
-
-  // ---------- Checklist (inside the editor) ----------
-
-  let draftSteps = [];
-
-  function renderSteps() {
-    const ul = $("checklist");
-    ul.replaceChildren();
-    draftSteps.forEach((step, i) => {
-      const li = document.createElement("li");
-      if (step.done) li.className = "ticked";
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.checked = !!step.done;
-      cb.setAttribute("aria-label", "Done");
-      cb.onchange = () => { step.done = cb.checked; li.className = cb.checked ? "ticked" : ""; updateStepCount(); };
-      const txt = document.createElement("input");
-      txt.type = "text";
-      txt.value = step.text;
-      txt.maxLength = 120;
-      txt.oninput = () => { step.text = txt.value; };
-      txt.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("newStep").focus(); } };
-      const rm = document.createElement("button");
-      rm.type = "button";
-      rm.className = "remove";
-      rm.textContent = "×";
-      rm.setAttribute("aria-label", "Remove step");
-      rm.onclick = () => { draftSteps.splice(i, 1); renderSteps(); };
-      li.append(cb, txt, rm);
-      ul.append(li);
-    });
-    updateStepCount();
-  }
-
-  function updateStepCount() {
-    const n = draftSteps.length;
-    $("checkCount").textContent = n ? `${draftSteps.filter((s) => s.done).length}/${n}` : "";
-  }
-
-  function addStep() {
-    const text = $("newStep").value.trim();
-    if (!text) return;
-    draftSteps.push({ text, done: false });
-    $("newStep").value = "";
-    renderSteps();
-    $("newStep").focus();
-  }
-
-  function collectSteps() {
-    // Add anything typed but not yet added, and drop empty steps.
-    if ($("newStep").value.trim()) addStep();
-    return draftSteps.map((s) => ({ text: s.text.trim(), done: !!s.done })).filter((s) => s.text);
-  }
-
-  async function saveEditor() {
-    const sess = edit;
-    const base = editing || { id: sess.id, created_at: new Date().toISOString(), done_at: null };
-    const status = $("fStatus").value;
-    const card = {
-      ...base,
-      title: $("fTitle").value.trim(),
-      notes: $("fNotes").value.trim(),
-      checklist: collectSteps(),
-      assignee: $("fAssignee").value,
-      category: $("fCategory").value,
-      room: $("fRoom").value,
-      size: $("fSize").value,
-      due: $("fDue").value || null,
-      repeat: $("fRepeat").value
-    };
-    if (!card.title) return;
-    sess.saved = true;
-    // Wait for any photos still uploading, then remove ones taken off this job.
-    if (sess.pending.length) await Promise.allSettled(sess.pending);
-    card.photos = [...sess.photos];
-    const dropped = (editing?.photos || []).filter((p) => !sess.photos.includes(p));
-    if (dropped.length) store.removePhotos(dropped).catch(() => {});
-    if (editing && editing.status !== status) {
-      card.status = editing.status;
-      await moveTo(card, status);
-    } else {
-      card.status = status;
-      if (status === "done" && !card.done_at) card.done_at = new Date().toISOString();
-      await persist(card);
-    }
-  }
-
-  async function removeCards(ids) {
-    const photoPaths = cards.filter((c) => ids.includes(c.id)).flatMap((c) => c.photos || []);
-    if (photoPaths.length) store.removePhotos(photoPaths).catch(() => {});
-    cards = cards.filter((c) => !ids.includes(c.id));
+  async function removeRows(table, ids, local) {
+    local();
     render();
-    try { await store.remove(ids); setSync("ok", "Saved"); }
+    try { await store.remove(table, ids); setSync("ok", "Saved"); }
     catch (e) { setSync("err", e.message); refresh(); }
   }
 
-  // ---------- Photos ----------
+  // ---------- Dates ----------
 
-  // The job being edited: its id (new jobs get one up front), its photos,
-  // photos uploaded during this edit (removed again if cancelled), uploads in flight.
-  let edit = { id: null, photos: [], uploaded: [], pending: [], uploading: 0, saved: false };
-  let viewing = null;
-  const urlCache = new Map(); // path -> { url, until }
+  const pad = (n) => String(n).padStart(2, "0");
+  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const fromIso = (s) => new Date(s + "T00:00:00");
+  const today = () => iso(new Date());
+  function addDays(s, n) { const d = fromIso(s); d.setDate(d.getDate() + n); return iso(d); }
+  function mondayOf(d) { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return iso(x); }
+  const daysBetween = (a, b) => Math.round((fromIso(b) - fromIso(a)) / 86400000);
+  const dayName = (s, style = "long") => fromIso(s).toLocaleDateString("en-GB", { weekday: style });
+  const shortDate = (s) => fromIso(s).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  const DAY_COLOURS = ["#1d6fe0", "#13823b", "#c2410c", "#7c3aed", "#be185d", "#0e7490", "#a16207"];
 
-  async function photoUrls(paths) {
-    const now = Date.now();
-    const missing = paths.filter((p) => !(urlCache.get(p)?.until > now));
-    if (missing.length) {
-      const got = await store.photoUrls(missing);
-      for (const [p, url] of Object.entries(got)) urlCache.set(p, { url, until: now + 50 * 60 * 1000 });
-    }
-    return Object.fromEntries(paths.map((p) => [p, urlCache.get(p)?.url]));
+  function weekDays() {
+    const n = CFG.INCLUDE_WEEKENDS ? 7 : 5;
+    return Array.from({ length: n }, (_, i) => addDays(weekStart, i));
   }
 
-  // Fill in any <img data-path> under root that has no picture yet.
-  async function loadPhotos(root) {
-    const imgs = [...root.querySelectorAll("img[data-path]:not([src])")];
-    if (!imgs.length) return;
-    try {
-      const urls = await photoUrls([...new Set(imgs.map((i) => i.dataset.path))]);
-      imgs.forEach((i) => { if (urls[i.dataset.path]) i.src = urls[i.dataset.path]; });
-    } catch { /* thumbnails are a nice-to-have; ignore */ }
+  // ---------- Lunches ----------
+
+  const QUICK = [
+    { label: "Leftovers", emoji: "🍲" },
+    { label: "Buying lunch", emoji: "🛒" },
+    { label: "Eating out", emoji: "🍽️" },
+    { label: "No lunch needed", emoji: "🚫" }
+  ];
+  const recipeById = (id) => recipes.find((r) => r.id === id);
+  const lunchOn = (day) => lunches.find((l) => l.day === day);
+  const isPlanned = (l) => !!l && (!!recipeById(l.recipe_id) || !!l.label);
+
+  // Prep happens on the Sunday before the week. Past its fridge life, a portion needs freezing or a fresh batch.
+  function fridgeWarning(day, recipe) {
+    const prepDay = addDays(weekStart, -1);
+    const age = daysBetween(prepDay, day);
+    if (!recipe || age <= (recipe.keeps_days || 3)) return null;
+    return recipe.freezes
+      ? `Past its ${recipe.keeps_days}-day fridge life by now. Freeze this portion on prep day.`
+      : `Past its ${recipe.keeps_days}-day fridge life by now, and it doesn't freeze. Make a fresh batch midweek.`;
   }
 
-  // Shrink a photo before upload: saves data and storage, and fixes rotation.
-  async function shrink(file, max) {
-    let src;
-    try {
-      src = await createImageBitmap(file, { imageOrientation: "from-image" });
-    } catch {
-      src = await new Promise((res, rej) => {
-        const i = new Image();
-        i.onload = () => res(i);
-        i.onerror = () => rej(new Error("That file doesn't look like a photo."));
-        i.src = URL.createObjectURL(file);
-      });
-    }
-    const scale = Math.min(1, max / Math.max(src.width, src.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(src.width * scale);
-    canvas.height = Math.round(src.height * scale);
-    canvas.getContext("2d").drawImage(src, 0, 0, canvas.width, canvas.height);
-    return await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.8));
-  }
+  function renderLunches() {
+    const days = weekDays();
+    const offset = daysBetween(mondayOf(new Date()), weekStart) / 7;
+    $("weekTitle").textContent = offset === 0 ? "This week" : offset === 1 ? "Next week" : offset === -1 ? "Last week" : "w/c " + shortDate(weekStart);
+    $("weekRange").textContent = `${shortDate(days[0])} – ${shortDate(days[days.length - 1])}`;
 
-  function setPhotoStatus(text, isError) {
-    const el = $("photoStatus");
-    el.textContent = text;
-    el.classList.toggle("error", !!isError);
-  }
+    const planned = days.filter((d) => isPlanned(lunchOn(d))).length;
+    const eaten = days.filter((d) => lunchOn(d)?.eaten).length;
+    fill($("weekStats"), 
+      h("span", { className: "stat" + (planned === days.length ? " win" : "") }, h("b", {}, `${planned}/${days.length}`), "planned"),
+      eaten ? h("span", { className: "stat win" }, h("b", {}, String(eaten)), "packed lunches eaten") : null
+    );
 
-  function renderPhotos() {
-    const grid = $("photoGrid");
-    grid.replaceChildren();
-    edit.photos.forEach((path) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "thumb";
-      b.setAttribute("aria-label", "View photo");
-      const img = document.createElement("img");
-      img.alt = "";
-      img.dataset.path = path;
-      b.append(img);
-      b.onclick = () => openViewer(path);
-      grid.append(b);
-    });
-    for (let i = 0; i < edit.uploading; i++) {
-      grid.append(Object.assign(document.createElement("span"), { className: "thumb loading" }));
-    }
-    const n = edit.photos.length;
-    $("photoCount").textContent = n ? String(n) : "";
-    loadPhotos(grid);
-  }
-
-  async function addPhotos(files) {
-    const sess = edit;
-    for (const file of files) {
-      sess.uploading++;
-      renderPhotos();
-      const job = (async () => {
-        try {
-          const blob = await shrink(file, store.photoMax);
-          const path = await store.uploadPhoto(sess.id, blob);
-          sess.photos.push(path);
-          sess.uploaded.push(path);
-          if (sess === edit) setPhotoStatus("");
-          // Editor was cancelled while this was uploading: tidy it away.
-          if (sess.cancelled) store.removePhotos([path]).catch(() => {});
-        } catch (e) {
-          if (sess === edit) setPhotoStatus("Couldn't add that photo: " + (e.message || e), true);
-        } finally {
-          sess.uploading = Math.max(0, sess.uploading - 1);
-          if (sess === edit) renderPhotos();
-        }
-      })();
-      sess.pending.push(job);
-    }
-  }
-
-  async function openViewer(path) {
-    viewing = path;
-    const img = $("viewerImg");
-    img.removeAttribute("src");
-    $("viewer").showModal();
-    try { img.src = (await photoUrls([path]))[path]; } catch { /* ignore */ }
-  }
-
-  function removeViewedPhoto() {
-    if (!viewing) return;
-    edit.photos = edit.photos.filter((p) => p !== viewing);
-    if (edit.uploaded.includes(viewing)) {
-      // Uploaded during this edit and never saved: delete it straight away.
-      store.removePhotos([viewing]).catch(() => {});
-      edit.uploaded = edit.uploaded.filter((p) => p !== viewing);
-    }
-    viewing = null;
-    $("viewer").close();
-    renderPhotos();
-  }
-
-  // ---------- Starter packs ----------
-
-  const PACKS = window.HARCOURT_STARTER_PACKS || [];
-  const key = (title, rm) => (title + "|" + (rm || "")).toLowerCase();
-
-  function openStarters() {
-    const existing = new Set(cards.filter((c) => c.status !== "done").map((c) => key(c.title, c.room)));
-    const list = $("starterList");
-    list.replaceChildren();
-    PACKS.forEach((pack, pi) => {
-      const det = document.createElement("details");
-      det.className = "pack";
-      det.open = true; // everything ticked is visible, so nothing gets added by surprise
-      const sum = document.createElement("summary");
-      const fresh = pack.jobs.filter((j) => !existing.has(key(j.title, j.room))).length;
-      sum.append(Object.assign(document.createElement("span"), { textContent: pack.name }),
-                 Object.assign(document.createElement("span"), { className: "n", textContent: `${fresh} new` }));
-      det.append(sum);
-      pack.jobs.forEach((j, ji) => {
-        const added = existing.has(key(j.title, j.room));
-        const row = document.createElement("label");
-        row.className = "job" + (added ? " added" : "");
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.checked = !added;
-        cb.disabled = added;
-        cb.dataset.pack = pi;
-        cb.dataset.job = ji;
-        cb.onchange = updateStarterCount;
-        const text = document.createElement("span");
-        text.textContent = j.title;
-        const small = document.createElement("small");
-        const bits = [j.room || "Whole house", REPEATS[j.repeat] || j.repeat];
-        if (added) bits.push("already on your board");
-        small.textContent = bits.join(" · ");
-        text.append(small);
-        row.append(cb, text);
-        det.append(row);
-      });
-      list.append(det);
-    });
-    updateStarterCount();
-    $("menu").close();
-    $("starters").showModal();
-  }
-
-  function checkedStarters() {
-    return [...$("starterList").querySelectorAll("input:checked:not(:disabled)")]
-      .map((cb) => PACKS[cb.dataset.pack].jobs[cb.dataset.job]);
-  }
-
-  function updateStarterCount() {
-    const n = checkedStarters().length;
-    $("addStartersBtn").textContent = n ? `Add ${n} job${n === 1 ? "" : "s"}` : "Add jobs";
-    $("addStartersBtn").disabled = !n;
-  }
-
-  async function addStarters() {
-    const now = new Date().toISOString();
-    const newCards = checkedStarters().map((j) => ({
-      id: uuid(), title: j.title, notes: j.notes || "", status: CFG.COLUMNS[0].id,
-      assignee: "", category: j.category || "", room: CFG.ROOMS.includes(j.room) ? j.room : "",
-      size: j.size || "", repeat: j.repeat || "", done_at: null, created_at: now,
-      checklist: (j.checklist || []).map((text) => ({ text, done: false })),
-      due: j.month ? nextOccurrence(j.month, j.day || 1) : daysFromToday(j.in || 0)
+    const t = today();
+    fill($("days"), ...days.map((day) => {
+      const l = lunchOn(day);
+      const r = recipeById(l?.recipe_id);
+      const label = r ? r.name : l?.label;
+      const quick = QUICK.find((q) => q.label === l?.label);
+      const warning = r ? fridgeWarning(day, r) : null;
+      const canTick = isPlanned(l) && day <= t && !(quick && quick.label === "No lunch needed");
+      const card = h("article", {
+        className: "day" + (day === t ? " today" : "") + (day < t ? " past" : "") + (isPlanned(l) ? " planned" : ""),
+        style: `--day:${DAY_COLOURS[(fromIso(day).getDay() + 6) % 7]}`,
+        onclick: () => openPicker(day)
+      },
+        h("div", { className: "strip" }, h("span", {}, dayName(day) + (day === t ? " · today" : "")), h("span", {}, shortDate(day))),
+        h("div", { className: "body" },
+          h("div", { className: "meal" + (label ? "" : " empty") }, label ? (quick ? quick.emoji + " " : "") + label : "Tap to plan"),
+          r ? h("div", { className: "tags" },
+            r.freezes ? h("span", {}, "❄️ Freezes") : null,
+            r.cool_bag ? h("span", {}, "🧊 Cool bag OK") : null) : null,
+          warning ? h("div", { className: "warn" }, "⚠️ " + warning) : null
+        ),
+        canTick ? h("button", {
+          className: "eat", "aria-pressed": String(!!l.eaten),
+          "aria-label": l.eaten ? "Eaten" : "Mark as eaten",
+          onclick: (e) => { e.stopPropagation(); setLunch(day, { eaten: !l.eaten }); }
+        }, "✓") : null
+      );
+      return card;
     }));
-    if (!newCards.length) return;
-    cards.push(...newCards);
-    render();
-    try {
-      await store.saveMany(newCards);
-      setSync("ok", "Saved");
-    } catch (e) {
-      setSync("err", "Not saved: " + e.message);
-      alert("Couldn't add the starter jobs.\n\n" + e.message);
-      refresh();
+
+    // Prep list: how many batches of each recipe this week needs.
+    const counts = new Map();
+    for (const d of days) {
+      const r = recipeById(lunchOn(d)?.recipe_id);
+      if (r) counts.set(r, [...(counts.get(r) || []), d]);
+    }
+    $("prepCard").hidden = !counts.size;
+    fill($("prepList"), 
+      h("p", { className: "hint" }, `Prep day: ${dayName(addDays(weekStart, -1))} ${shortDate(addDays(weekStart, -1))}`),
+      ...[...counts].map(([r, ds]) => {
+        const batches = Math.ceil(ds.length / (r.portions || 1));
+        const spare = batches * (r.portions || 1) - ds.length;
+        const freeze = ds.filter((d) => fridgeWarning(d, r) && r.freezes);
+        return h("div", { className: "prep-item" },
+          h("b", {}, `${r.name} × ${ds.length}`),
+          h("span", {}, `${batches} batch${batches > 1 ? "es" : ""} (makes ${r.portions})` + (spare ? ` · ${spare} spare portion${spare > 1 ? "s" : ""}` : "")),
+          freeze.length ? h("span", {}, "❄️ Freeze for " + freeze.map((d) => dayName(d, "short")).join(", ")) : null);
+      })
+    );
+    $("copyWeekBtn").hidden = days.some((d) => isPlanned(lunchOn(d)));
+    $("clearWeekBtn").hidden = !days.some((d) => lunchOn(d));
+  }
+
+  function setLunch(day, fields) {
+    const existing = lunchOn(day);
+    const row = { id: existing?.id || uuid(), day, recipe_id: null, label: "", eaten: false, ...existing, ...fields };
+    save("lunches", row, () => {
+      lunches = lunches.filter((l) => l.day !== day).concat(row);
+    });
+  }
+
+  function openPicker(day) {
+    pickingDay = day;
+    const l = lunchOn(day);
+    $("pickerTitle").textContent = `${dayName(day)} ${shortDate(day)}`;
+    const sorted = [...recipes].sort((a, b) => a.name.localeCompare(b.name));
+    fill($("pickerRecipes"), ...(sorted.length ? sorted.map((r) => h("button", {
+      type: "button", className: "pick", "aria-current": String(l?.recipe_id === r.id),
+      onclick: () => { setLunch(day, { recipe_id: r.id, label: "", eaten: false }); $("picker").close(); }
+    }, h("b", {}, r.name), h("span", {}, recipeTags(r).join(" · "))))
+      : [h("div", { className: "empty-state" }, "No recipes yet. Add some on the Recipes tab, or start with the starter recipes.",
+          h("br"), h("button", { type: "button", className: "btn", style: "margin-top:10px", onclick: async () => { await addStarterRecipes(); openPicker(day); } }, "Add starter recipes"))]));
+    fill($("pickerQuick"), ...QUICK.map((q) => h("button", {
+      type: "button", "aria-current": String(!l?.recipe_id && l?.label === q.label),
+      onclick: () => { setLunch(day, { recipe_id: null, label: q.label, eaten: false }); $("picker").close(); }
+    }, `${q.emoji} ${q.label}`)));
+    $("pickerClear").hidden = !l;
+    if (!$("picker").open) $("picker").showModal();
+  }
+
+  function copyLastWeek() {
+    const rows = [];
+    for (const day of weekDays()) {
+      if (isPlanned(lunchOn(day))) continue;
+      const prev = lunchOn(addDays(day, -7));
+      if (isPlanned(prev)) rows.push({ id: lunchOn(day)?.id || uuid(), day, recipe_id: prev.recipe_id || null, label: prev.label || "", eaten: false });
+    }
+    if (!rows.length) { alert("Nothing planned last week to copy."); return; }
+    save("lunches", rows, () => {
+      const days = rows.map((r) => r.day);
+      lunches = lunches.filter((l) => !days.includes(l.day)).concat(rows);
+    });
+  }
+
+  function clearWeek() {
+    const ids = weekDays().map(lunchOn).filter(Boolean).map((l) => l.id);
+    if (ids.length && confirm("Clear all lunches planned for this week?")) {
+      removeRows("lunches", ids, () => { lunches = lunches.filter((l) => !ids.includes(l.id)); });
     }
   }
 
-  // ---------- Wiring ----------
+  // ---------- Recipes ----------
+
+  function recipeTags(r) {
+    return [`Makes ${r.portions}`, `Keeps ${r.keeps_days} days`, r.freezes ? "❄️ Freezes" : null, r.cool_bag ? "🧊 Cool bag" : null].filter(Boolean);
+  }
+
+  function renderRecipes() {
+    const days = weekDays();
+    const sorted = [...recipes].sort((a, b) => a.name.localeCompare(b.name));
+    fill($("recipeList"), ...(sorted.length ? sorted.map((r) => {
+      const n = days.filter((d) => lunchOn(d)?.recipe_id === r.id).length;
+      return h("article", { className: "recipe", onclick: () => openRecipe(r) },
+        h("div", { className: "name" }, r.name),
+        h("div", { className: "tags" }, ...recipeTags(r).map((t) => h("span", {}, t)),
+          n ? h("span", {}, `📅 ${n}× this week`) : null));
+    }) : [h("div", { className: "empty-state" }, "No recipes yet. Tap + to add one, or start with a few simple batch-cook lunches.")]));
+    $("starterRecipesBtn").hidden = recipes.length > 0;
+  }
+
+  function openRecipe(r) {
+    editingRecipe = r;
+    $("recipeTitle").textContent = r ? "Edit recipe" : "New recipe";
+    $("rName").value = r?.name || "";
+    $("rPortions").value = r?.portions || 4;
+    $("rKeeps").value = r?.keeps_days || 3;
+    $("rFreezes").checked = !!r?.freezes;
+    $("rCoolBag").checked = !!r?.cool_bag;
+    $("rIngredients").value = (r?.ingredients || []).join("\n");
+    $("rMethod").value = (r?.method || []).join("\n");
+    $("rNotes").value = r?.notes || "";
+    $("recipeDelete").hidden = !r;
+    $("recipeEditor").showModal();
+    if (!r) $("rName").focus();
+  }
+
+  const lines = (s) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+  const clampInt = (v, lo, hi, dflt) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt; };
+
+  function saveRecipe() {
+    const name = $("rName").value.trim();
+    if (!name) return;
+    const row = {
+      id: editingRecipe?.id || uuid(),
+      created_at: editingRecipe?.created_at || new Date().toISOString(),
+      name,
+      portions: clampInt($("rPortions").value, 1, 20, 4),
+      keeps_days: clampInt($("rKeeps").value, 1, 7, 3),
+      freezes: $("rFreezes").checked,
+      cool_bag: $("rCoolBag").checked,
+      ingredients: lines($("rIngredients").value),
+      method: lines($("rMethod").value),
+      notes: $("rNotes").value.trim()
+    };
+    save("recipes", row, () => { recipes = recipes.filter((r) => r.id !== row.id).concat(row); });
+  }
+
+  function deleteRecipe() {
+    const r = editingRecipe;
+    if (!r || !confirm(`Delete "${r.name}"? Days planned with it will be cleared.`)) return;
+    $("recipeEditor").close();
+    removeRows("recipes", [r.id], () => {
+      recipes = recipes.filter((x) => x.id !== r.id);
+      lunches = lunches.map((l) => (l.recipe_id === r.id ? { ...l, recipe_id: null } : l));
+    });
+  }
+
+  async function addStarterRecipes() {
+    const have = new Set(recipes.map((r) => r.name.toLowerCase()));
+    const now = new Date().toISOString();
+    const rows = (window.LUNCHBOX_STARTER_RECIPES || [])
+      .filter((r) => !have.has(r.name.toLowerCase()))
+      .map((r) => ({ id: uuid(), created_at: now, notes: "", ...r }));
+    if (rows.length) await save("recipes", rows, () => { recipes = recipes.concat(rows); });
+  }
+
+  // ---------- Snacks ----------
+
+  const FEELINGS = {
+    hungry:   { emoji: "🍽️", name: "Actually hungry" },
+    bored:    { emoji: "🥱", name: "Bored",    tip: "Boredom wants something to do, not food.", ideas: "Walk round the block, make a cup of tea, put a podcast on, or tidy one small thing." },
+    stressed: { emoji: "😣", name: "Stressed", tip: "Stress makes food feel like relief.", ideas: "Five slow breaths (in for 4, out for 6), step outside for a minute, or message someone." },
+    tired:    { emoji: "😴", name: "Tired",    tip: "Tired cravings are your body asking for energy.", ideas: "Big glass of water, fresh air, or rest your eyes for 10 minutes. If it's late, bed might be the answer." },
+    habit:    { emoji: "🔁", name: "Habit",    tip: "Same time, same place, same snack?", ideas: "Change one thing: move to another room, brush your teeth, or chew some gum." },
+    saw:      { emoji: "👀", name: "Saw something", tip: "Seeing food makes us want it.", ideas: "Put it out of sight and move away from it while the timer runs." },
+    other:    { emoji: "🤷", name: "Not sure", tip: "That's fine. Not every craving has a reason.", ideas: "Water first, then give it a few minutes." }
+  };
+  const OUTCOMES = { passed: "Passed", planned: "Planned snack", other: "Had something" };
+  const FLOW_KEY = "lunchbox-flow";
+  let flow = null;          // { step, feeling, endAt }
+  let ticker = null;
+
+  function loadFlow() { try { return JSON.parse(localGet(FLOW_KEY)); } catch { return null; } }
+  function storeFlow() { if (flow && flow.step === "wait") localSet(FLOW_KEY, JSON.stringify(flow)); else localDel(FLOW_KEY); }
+
+  function weekCravings() {
+    const start = fromIso(mondayOf(new Date())).toISOString();
+    return cravings.filter((c) => c.at >= start);
+  }
+
+  function renderSnacks() {
+    const wk = weekCravings();
+    const passed = wk.filter((c) => c.outcome === "passed").length;
+    const planned = wk.filter((c) => c.outcome === "planned").length;
+    fill($("snackStats"), 
+      h("span", { className: "stat" }, h("b", {}, String(wk.length)), "check-ins this week"),
+      passed ? h("span", { className: "stat win" }, h("b", {}, String(passed)), "ridden out 💪") : null,
+      planned ? h("span", { className: "stat accent" }, h("b", {}, String(planned)), "planned snacks") : null
+    );
+
+    // Patterns once there's enough to go on.
+    const ins = insights();
+    $("insights").hidden = !ins.length;
+    fill($("insightList"), ...ins.map((t) => h("li", {}, t)));
+
+    // Resume a check-in left mid-timer.
+    const saved = loadFlow();
+    $("resumeBtn").hidden = !saved;
+    if (saved) {
+      const left = Math.max(0, saved.endAt - Date.now());
+      $("resumeBtn").textContent = left ? `⏳ Check-in running · ${fmt(left)} left` : "⏳ Your wait is up. Finish the check-in";
+    }
+
+    fill($("snackList"), ...[...snacks].sort((a, b) => a.name.localeCompare(b.name)).map((s) =>
+      h("li", {}, h("span", {}, s.name), h("button", { className: "x", "aria-label": "Remove " + s.name,
+        onclick: () => removeRows("snack_options", [s.id], () => { snacks = snacks.filter((x) => x.id !== s.id); }) }, "×"))));
+    $("suggestSnacksBtn").hidden = snacks.length > 0;
+
+    const recent = [...cravings].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 12);
+    fill($("cravingLog"), ...(recent.length ? recent.map((c) => {
+      const f = FEELINGS[c.feeling] || FEELINGS.other;
+      return h("li", {},
+        h("span", { className: "what" }, `${f.emoji} ${f.name}` + (c.snack ? ` · ${c.snack}` : "")),
+        h("span", { className: "badge " + c.outcome }, OUTCOMES[c.outcome] || c.outcome),
+        h("span", { className: "when" }, when(c.at)),
+        h("button", { className: "x", "aria-label": "Delete check-in",
+          onclick: () => confirm("Delete this check-in?") && removeRows("cravings", [c.id], () => { cravings = cravings.filter((x) => x.id !== c.id); }) }, "×"));
+    }) : [h("li", {}, h("span", { className: "what" }, "No check-ins yet. Next time you fancy a snack, tap the big button first."))]));
+  }
+
+  function when(at) {
+    const d = new Date(at);
+    const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    const day = iso(d) === today() ? "Today" : iso(d) === addDays(today(), -1) ? "Yesterday" : d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+    return `${day} ${time}`;
+  }
+
+  function insights() {
+    if (cravings.length < 5) return [];
+    const out = [];
+    const notHungry = cravings.filter((c) => c.feeling !== "hungry");
+    const tally = {};
+    for (const c of notHungry) tally[c.feeling] = (tally[c.feeling] || 0) + 1;
+    const top = Object.entries(tally).sort((a, b) => b[1] - a[1])[0];
+    if (top) out.push(`Most cravings come from feeling ${(FEELINGS[top[0]] || FEELINGS.other).name.toLowerCase()} (${Math.round((top[1] / cravings.length) * 100)}% of check-ins).`);
+    const hours = Array(24).fill(0);
+    for (const c of cravings) hours[new Date(c.at).getHours()]++;
+    const peak = hours.indexOf(Math.max(...hours));
+    if (hours[peak] >= 2) {
+      const label = (x) => new Date(2000, 0, 1, x).toLocaleTimeString("en-GB", { hour: "numeric", hour12: true }).replace(" ", "");
+      out.push(`Your busiest time is ${label(peak)}–${label((peak + 1) % 24)}. Plan a snack for then, so it's on your terms.`);
+    }
+    const waited = notHungry.filter((c) => c.outcome !== "open");
+    if (waited.length >= 3) {
+      const pct = Math.round((waited.filter((c) => c.outcome === "passed").length / waited.length) * 100);
+      out.push(`When it wasn't hunger, ${pct}% of cravings passed once you waited.`);
+    }
+    return out;
+  }
+
+  const fmt = (ms) => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
+
+  function startFlow() {
+    flow = loadFlow() || { step: "feeling" };
+    $("snackFlow").showModal();
+    renderFlow();
+  }
+
+  function closeFlow() {
+    clearInterval(ticker);
+    storeFlow();
+    if ($("snackFlow").open) $("snackFlow").close();
+    flow = null;
+    renderSnacks();
+  }
+
+  function logCraving(outcome, snack) {
+    const row = { id: uuid(), at: new Date().toISOString(), feeling: flow.feeling || "other", outcome, snack: snack || "", note: "" };
+    save("cravings", row, () => { cravings = cravings.concat(row); });
+    flow = { ...flow, step: "done", outcome };
+    storeFlow();
+    renderFlow();
+  }
+
+  function snackChoices() {
+    const list = [...snacks].sort((a, b) => a.name.localeCompare(b.name));
+    return h("div", { className: "choices" },
+      ...list.map((s) => h("button", { type: "button", className: "choice", onclick: () => logCraving("planned", s.name) }, h("span", { className: "emoji" }, "🍎"), s.name)),
+      list.length ? null : h("p", { className: "hint" }, "No planned snacks yet. Add a few on the Snacks tab so there's always an easy option."),
+      h("button", { type: "button", className: "choice", onclick: () => { flow.step = "other"; renderFlow(); } }, h("span", { className: "emoji" }, "📝"), "Something else"));
+  }
+
+  function renderFlow() {
+    clearInterval(ticker);
+    const sheet = $("snackSheet");
+    const f = FEELINGS[flow.feeling];
+    const close = h("button", { type: "button", onclick: closeFlow }, flow.step === "done" ? "Done" : "Close");
+    const actions = (...btns) => h("div", { className: "actions" }, h("span", { className: "spacer" }), ...btns);
+
+    if (flow.step === "feeling") {
+      fill(sheet, 
+        h("h2", {}, "What's going on?"),
+        h("p", { className: "hint" }, "No wrong answers. Just notice it."),
+        h("div", { className: "feelings" }, ...Object.entries(FEELINGS).map(([k, v]) =>
+          h("button", { type: "button", onclick: () => {
+            flow.feeling = k;
+            if (k === "hungry") flow.step = "choose";
+            else { flow.step = "wait"; flow.endAt = Date.now() + CFG.CRAVING_WAIT_MINUTES * 60000; }
+            storeFlow(); renderFlow();
+          } }, h("span", { className: "emoji" }, v.emoji), v.name))),
+        actions(close));
+      return;
+    }
+
+    if (flow.step === "wait") {
+      const total = CFG.CRAVING_WAIT_MINUTES * 60000;
+      const C = 2 * Math.PI * 80;
+      const ring = h("div", { className: "timer" });
+      ring.innerHTML = `<svg viewBox="0 0 190 190" aria-hidden="true"><circle class="track" cx="95" cy="95" r="80"/><circle class="ring" cx="95" cy="95" r="80" stroke-dasharray="${C}" stroke-dashoffset="0"/></svg>`;
+      const time = h("div", { className: "time", role: "timer" });
+      ring.append(time);
+      const still = h("button", { type: "button", className: "choice", onclick: () => { flow.step = "choose"; storeFlow(); renderFlow(); } },
+        h("span", { className: "emoji" }, "🍎"), "Still want something");
+      const tick = () => {
+        const left = Math.max(0, flow.endAt - Date.now());
+        time.textContent = left ? fmt(left) : "Done";
+        ring.querySelector(".ring").setAttribute("stroke-dashoffset", String(C * (1 - left / total)));
+        still.lastChild.textContent = left ? "Still want something" : "Time's up. Still want something?";
+        if (!left) clearInterval(ticker);
+      };
+      fill(sheet, 
+        h("h2", {}, `${f.emoji} ${f.name}`),
+        h("div", { className: "tip" }, h("b", {}, f.tip), h("span", {}, "💧 Drink a glass of water first."), h("span", {}, f.ideas)),
+        ring,
+        h("p", { className: "hint", style: "text-align:center" }, `Give it ${CFG.CRAVING_WAIT_MINUTES} minutes. You can leave the app, and the timer keeps going.`),
+        h("div", { className: "choices" },
+          h("button", { type: "button", className: "choice good", onclick: () => logCraving("passed") }, h("span", { className: "emoji" }, "🎉"), "It's passed"),
+          still),
+        actions(close));
+      tick();
+      ticker = setInterval(tick, 1000);
+      return;
+    }
+
+    if (flow.step === "choose") {
+      fill(sheet, 
+        h("h2", {}, flow.feeling === "hungry" ? "Then eat something" : "OK, no problem"),
+        h("p", { className: "hint" }, flow.feeling === "hungry"
+          ? "Real hunger is fine. Pick one of your planned snacks. That's the plan working."
+          : "Pick a planned snack, so it's a choice rather than a grab."),
+        snackChoices(),
+        actions(close));
+      return;
+    }
+
+    if (flow.step === "other") {
+      const input = h("input", { maxLength: 80, placeholder: "What did you have? (optional)" });
+      fill(sheet, 
+        h("h2", {}, "Something else"),
+        h("p", { className: "hint" }, "Totally fine. Logging it honestly is what helps you spot patterns."),
+        input,
+        actions(close, h("button", { type: "button", className: "primary", onclick: () => logCraving("other", input.value.trim()) }, "Log it")));
+      input.focus();
+      return;
+    }
+
+    // Done
+    const msg = {
+      passed: ["🎉", "Nice one. That's a craving ridden out."],
+      planned: ["👍", "A planned snack. That's the plan working, not a slip."],
+      other: ["💛", "Logged. No guilt. Every check-in teaches you something."]
+    }[flow.outcome] || ["👍", "Logged."];
+    fill(sheet, h("div", { className: "cheer" }, h("div", { className: "emoji" }, msg[0]), h("h2", {}, msg[1])), actions(close));
+  }
+
+  function addSnack(name) {
+    name = name.trim();
+    if (!name || snacks.some((s) => s.name.toLowerCase() === name.toLowerCase())) return;
+    const row = { id: uuid(), name, created_at: new Date().toISOString() };
+    save("snack_options", row, () => { snacks = snacks.concat(row); });
+  }
+
+  function addSnackIdeas() {
+    const now = new Date().toISOString();
+    const rows = (window.LUNCHBOX_SNACK_IDEAS || []).map((name) => ({ id: uuid(), name, created_at: now }));
+    save("snack_options", rows, () => { snacks = snacks.concat(rows); });
+  }
+
+  // ---------- Views ----------
+
+  function render() {
+    for (const v of ["lunches", "snacks", "recipes"]) $("view-" + v).hidden = v !== view;
+    for (const b of $("tabbar").children) b.setAttribute("aria-current", String(b.dataset.view === view));
+    $("addRecipeBtn").hidden = view !== "recipes";
+    if (view === "lunches") renderLunches();
+    if (view === "snacks") renderSnacks();
+    if (view === "recipes") renderRecipes();
+  }
 
   function wire() {
-    $("whoField").hidden = !ASSIGNING;
-    fillSelect($("fAssignee"), [["", "Anyone"], ...CFG.PEOPLE.map((p) => [p, p]), ["Both", "Both of us"]]);
-    fillSelect($("fCategory"), [["", "None"], ...CFG.CATEGORIES.map((c) => [c.id, c.name])]);
-    fillSelect($("fRoom"), [["", "Whole house"], ...CFG.ROOMS.map((r) => [r, r])]);
-    fillSelect($("fSize"), [["", "Not sure"], ...SIZES.map((z) => [z.id, z.long])]);
-    fillSelect($("fStatus"), CFG.COLUMNS.map((c) => [c.id, c.name]));
+    weekStart = mondayOf(new Date());
+    $("appName").textContent = CFG.APP_NAME || "Lunchbox";
+    document.title = CFG.APP_NAME || "Lunchbox";
+    for (const b of $("tabbar").children) b.onclick = () => { view = b.dataset.view; localSet("lunchbox-view", view); render(); window.scrollTo(0, 0); };
 
-    $("addBtn").onclick = () => openEditor(null);
-    $("addStepBtn").onclick = addStep;
-    for (const id of ["cameraInput", "libraryInput"]) {
-      $(id).onchange = (e) => { addPhotos([...e.target.files]); e.target.value = ""; };
-    }
-    $("closeViewerBtn").onclick = () => $("viewer").close();
-    $("removePhotoBtn").onclick = removeViewedPhoto;
-    // Cancelled edit: tidy away photos uploaded during it.
-    $("editor").addEventListener("close", () => {
-      if (edit.saved) return;
-      edit.cancelled = true;
-      if (edit.uploaded.length) store.removePhotos(edit.uploaded).catch(() => {});
-    });
-    $("newStep").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); addStep(); } };
-    $("cancelBtn").onclick = () => $("editor").close();
-    $("editForm").onsubmit = (e) => { e.preventDefault(); saveEditor(); $("editor").close(); };
-    $("deleteBtn").onclick = () => {
-      if (editing && confirm(`Delete "${editing.title}"?`)) { $("editor").close(); removeCards([editing.id]); }
+    $("prevWeek").onclick = () => { weekStart = addDays(weekStart, -7); render(); };
+    $("nextWeek").onclick = () => { weekStart = addDays(weekStart, 7); render(); };
+    $("copyWeekBtn").onclick = copyLastWeek;
+    $("clearWeekBtn").onclick = clearWeek;
+    $("pickerClose").onclick = () => $("picker").close();
+    $("pickerClear").onclick = () => {
+      const l = lunchOn(pickingDay);
+      $("picker").close();
+      if (l) removeRows("lunches", [l.id], () => { lunches = lunches.filter((x) => x.id !== l.id); });
     };
 
-    $("roomBtn").onclick = () => { renderRooms(); $("rooms").showModal(); };
-    $("closeRoomsBtn").onclick = () => $("rooms").close();
-    $("startersBtn").onclick = openStarters;
-    $("closeStartersBtn").onclick = () => $("starters").close();
-    $("startersForm").onsubmit = (e) => { e.preventDefault(); $("starters").close(); addStarters(); };
+    $("addRecipeBtn").onclick = () => openRecipe(null);
+    $("starterRecipesBtn").onclick = addStarterRecipes;
+    $("recipeCancel").onclick = () => $("recipeEditor").close();
+    $("recipeDelete").onclick = deleteRecipe;
+    $("recipeForm").onsubmit = (e) => { e.preventDefault(); saveRecipe(); $("recipeEditor").close(); };
+
+    $("snackBtn").onclick = startFlow;
+    $("resumeBtn").onclick = startFlow;
+    $("snackFlow").addEventListener("close", () => { clearInterval(ticker); if (flow) { storeFlow(); flow = null; renderSnacks(); } });
+    $("addSnackBtn").onclick = () => { addSnack($("newSnack").value); $("newSnack").value = ""; };
+    $("newSnack").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("addSnackBtn").click(); } };
+    $("suggestSnacksBtn").onclick = addSnackIdeas;
+
     $("menuBtn").onclick = () => $("menu").showModal();
     $("closeMenuBtn").onclick = () => $("menu").close();
-    $("clearDoneBtn").onclick = () => {
-      const done = cards.filter((c) => c.status === "done").map((c) => c.id);
-      $("menu").close();
-      if (done.length && confirm(`Remove ${done.length} finished job(s)?`)) removeCards(done);
-    };
     $("signOutBtn").hidden = DEMO;
     $("signOutBtn").onclick = async () => { await store.signOut(); location.reload(); };
 
-    // Swiping between columns updates the tabs.
-    const board = $("board");
-    board.addEventListener("scroll", () => {
-      const i = Math.round(board.scrollLeft / Math.max(board.clientWidth, 1));
-      if (CFG.COLUMNS[i] && CFG.COLUMNS[i].id !== activeCol) { activeCol = CFG.COLUMNS[i].id; updateTabs(); }
-    }, { passive: true });
-
-    // Catch up when the app comes back to the foreground.
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("app").hidden) refresh(); });
 
     $("loginForm").onsubmit = async (e) => {
       e.preventDefault();
@@ -879,21 +643,18 @@
   async function start() {
     $("login").hidden = true;
     $("app").hidden = false;
-    $("addBtn").hidden = false;
+    $("tabbar").hidden = false;
     await refresh();
-    store.subscribe(() => refresh());
   }
 
   async function boot() {
     wire();
     $("demoBanner").hidden = !DEMO;
-    if (await store.signedIn()) start();
+    if (await store.init()) start();
     else { $("login").hidden = false; setSync("", "Signed out"); }
   }
 
   if ("serviceWorker" in navigator) {
-    // When a new version of the app takes over, reload once so the page
-    // isn't left running a mix of old and new files.
     const hadController = !!navigator.serviceWorker.controller;
     let reloaded = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {

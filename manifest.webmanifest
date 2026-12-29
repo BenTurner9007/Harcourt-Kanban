@@ -1,7 +1,7 @@
 {
-  "name": "Harcourt Kanban",
-  "short_name": "Harcourt",
-  "description": "Our shared board for house jobs",
+  "name": "Lunchbox",
+  "short_name": "Lunchbox",
+  "description": "Lunch planning and a snack check-in",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

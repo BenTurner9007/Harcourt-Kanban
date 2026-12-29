@@ -3,26 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Harcourt Kanban</title>
-  <meta name="description" content="Our shared board for house jobs">
+  <title>Lunchbox</title>
+  <meta name="description" content="Lunch planning and a snack check-in, just for me">
   <meta name="theme-color" content="#14162b">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Harcourt">
+  <meta name="apple-mobile-web-app-title" content="Lunchbox">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap">
-  <link rel="stylesheet" href="style.css?v=10">
+  <!-- Bump ?v= when these files change, so browsers never mix old and new copies. -->
+  <link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <img src="icons/icon.svg" alt="" width="28" height="28">
-      <h1>Harcourt</h1>
+      <img src="icons/icon.svg" alt="" width="30" height="30">
+      <h1 id="appName">Lunchbox</h1>
     </div>
     <div class="topbar-right">
       <span id="sync" class="sync" title="Sync status">●</span>
@@ -31,7 +32,7 @@
   </header>
 
   <div id="demoBanner" class="banner" hidden>
-    Demo mode: cards are saved on this device only. See the README to switch on sharing.
+    Demo mode: saved on this device only. See the README to switch on syncing.
   </div>
 
   <!-- Sign in -->
@@ -45,133 +46,125 @@
     </form>
   </section>
 
-  <!-- Board -->
   <main id="app" hidden>
-    <button id="roomBtn" class="room-btn" aria-haspopup="dialog">
-      <span id="roomName">This week</span>
-      <span class="caret" aria-hidden="true">▾</span>
-      <span id="roomStats" class="room-stats"></span>
-    </button>
-    <div class="filters" role="group" aria-label="Filter by person" id="filters"></div>
-    <nav class="tabs" role="tablist" id="tabs"></nav>
-    <div class="board" id="board"></div>
+    <!-- Lunches -->
+    <section id="view-lunches" class="view">
+      <div class="view-head">
+        <button id="prevWeek" class="nav-btn" aria-label="Previous week">‹</button>
+        <div class="view-title">
+          <h2 id="weekTitle">This week</h2>
+          <p id="weekRange" class="sub"></p>
+        </div>
+        <button id="nextWeek" class="nav-btn" aria-label="Next week">›</button>
+      </div>
+      <div id="weekStats" class="stats-row"></div>
+      <div id="days" class="days"></div>
+      <div id="prepCard" class="panel" hidden>
+        <h3>Prep list</h3>
+        <div id="prepList"></div>
+      </div>
+      <div class="row-buttons">
+        <button id="copyWeekBtn" class="btn">Copy last week</button>
+        <button id="clearWeekBtn" class="btn quiet">Clear this week</button>
+      </div>
+    </section>
+
+    <!-- Snacks -->
+    <section id="view-snacks" class="view" hidden>
+      <div class="snack-hero">
+        <button id="snackBtn" class="snack-btn">
+          <span class="big">I want<br>a snack</span>
+          <span class="small">Tap before you grab</span>
+        </button>
+        <button id="resumeBtn" class="btn resume" hidden></button>
+      </div>
+      <div id="snackStats" class="stats-row"></div>
+      <div id="insights" class="panel" hidden>
+        <h3>What I've noticed</h3>
+        <ul id="insightList" class="insights"></ul>
+      </div>
+      <div class="panel">
+        <h3>My planned snacks</h3>
+        <p class="hint">Snacks you're happy to have when you're genuinely hungry. Part of the plan, not a slip.</p>
+        <ul id="snackList" class="plain-list"></ul>
+        <div class="add-row">
+          <input id="newSnack" maxlength="80" placeholder="e.g. Apple and peanut butter" enterkeyhint="done">
+          <button id="addSnackBtn" class="btn dark">Add</button>
+        </div>
+        <button id="suggestSnacksBtn" class="btn quiet" hidden>Add some ideas to start</button>
+      </div>
+      <div class="panel">
+        <h3>Recent check-ins</h3>
+        <ul id="cravingLog" class="log"></ul>
+      </div>
+    </section>
+
+    <!-- Recipes -->
+    <section id="view-recipes" class="view" hidden>
+      <div class="view-head simple">
+        <div class="view-title"><h2>Recipes</h2><p class="sub">Your lunch library</p></div>
+      </div>
+      <div id="recipeList" class="recipe-list"></div>
+      <button id="starterRecipesBtn" class="btn quiet" hidden>Add 6 starter lunch recipes</button>
+    </section>
   </main>
 
-  <button id="addBtn" class="fab" aria-label="Add a job" hidden>+</button>
+  <button id="addRecipeBtn" class="fab" aria-label="New recipe" hidden>+</button>
 
-  <!-- Card editor -->
-  <dialog id="editor">
-    <form id="editForm" method="dialog">
-      <h2 id="editTitle">New job</h2>
-      <label>What needs doing?
-        <input id="fTitle" required maxlength="120" placeholder="e.g. Bleed the radiators">
-      </label>
-      <label>Notes
-        <textarea id="fNotes" rows="3" placeholder="Optional details"></textarea>
-      </label>
-      <div class="checklist-field">
-        <span class="field-label">Checklist <span id="checkCount" class="check-count"></span></span>
-        <ul id="checklist" class="checklist"></ul>
-        <div class="add-step">
-          <input id="newStep" maxlength="120" placeholder="Add a step, e.g. Sand the walls" enterkeyhint="done">
-          <button type="button" id="addStepBtn" aria-label="Add step">Add</button>
-        </div>
-      </div>
-      <div class="photos-field">
-        <span class="field-label">Photos <span id="photoCount" class="check-count"></span></span>
-        <div id="photoGrid" class="photo-grid"></div>
-        <div class="photo-actions">
-          <label class="photo-btn">📷 Take photo
-            <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
-          </label>
-          <label class="photo-btn">🖼️ Choose photos
-            <input type="file" id="libraryInput" accept="image/*" multiple hidden>
-          </label>
-        </div>
-        <p id="photoStatus" class="hint" role="status"></p>
-      </div>
-      <div class="row">
-        <label id="whoField">Who
-          <select id="fAssignee"></select>
-        </label>
-        <label>Type
-          <select id="fCategory"></select>
-        </label>
-      </div>
-      <div class="row">
-        <label>Due
-          <input type="date" id="fDue">
-        </label>
-        <label>Repeats
-          <select id="fRepeat">
-            <option value="">Never</option>
-            <option value="weekly">Weekly</option>
-            <option value="fortnightly">Fortnightly</option>
-            <option value="monthly">Monthly</option>
-            <option value="quarterly">Every 3 months</option>
-            <option value="6-monthly">Every 6 months</option>
-            <option value="yearly">Yearly</option>
-          </select>
-        </label>
-      </div>
-      <label>How long?
-        <select id="fSize"></select>
-      </label>
-      <div class="row">
-        <label>Room
-          <select id="fRoom"></select>
-        </label>
-        <label>Column
-          <select id="fStatus"></select>
-        </label>
-      </div>
+  <nav id="tabbar" class="tabbar" hidden>
+    <button data-view="lunches" aria-current="true"><span class="ico">🍱</span>Lunches</button>
+    <button data-view="snacks"><span class="ico">🍎</span>Snacks</button>
+    <button data-view="recipes"><span class="ico">📖</span>Recipes</button>
+  </nav>
+
+  <!-- Pick a lunch for a day -->
+  <dialog id="picker">
+    <div class="sheet">
+      <h2 id="pickerTitle">Monday</h2>
+      <div id="pickerRecipes" class="pick-list"></div>
+      <h3 class="mini">Or</h3>
+      <div id="pickerQuick" class="quick-grid"></div>
       <div class="actions">
-        <button type="button" id="deleteBtn" class="danger">Delete</button>
+        <button type="button" id="pickerClear" class="danger">Clear day</button>
         <span class="spacer"></span>
-        <button type="button" id="cancelBtn">Cancel</button>
+        <button type="button" id="pickerClose">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Recipe editor -->
+  <dialog id="recipeEditor">
+    <form id="recipeForm" class="sheet" method="dialog">
+      <h2 id="recipeTitle">New recipe</h2>
+      <label>Name <input id="rName" required maxlength="80" placeholder="e.g. Chicken, rice and veg box"></label>
+      <div class="row">
+        <label>Portions it makes <input id="rPortions" type="number" min="1" max="20" value="4" inputmode="numeric"></label>
+        <label>Keeps in fridge (days) <input id="rKeeps" type="number" min="1" max="7" value="3" inputmode="numeric"></label>
+      </div>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="rFreezes"> Freezes well</label>
+        <label class="check"><input type="checkbox" id="rCoolBag"> Fine in a cool bag (site days)</label>
+      </div>
+      <label>Ingredients <textarea id="rIngredients" rows="5" placeholder="One per line"></textarea></label>
+      <label>Method <textarea id="rMethod" rows="5" placeholder="One step per line"></textarea></label>
+      <label>Notes <textarea id="rNotes" rows="2" placeholder="Optional"></textarea></label>
+      <div class="actions">
+        <button type="button" id="recipeDelete" class="danger">Delete</button>
+        <span class="spacer"></span>
+        <button type="button" id="recipeCancel">Cancel</button>
         <button type="submit" class="primary">Save</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Photo viewer -->
-  <dialog id="viewer" class="viewer">
-    <img id="viewerImg" alt="Job photo">
-    <div class="actions">
-      <button type="button" id="removePhotoBtn" class="danger">Remove photo</button>
-      <span class="spacer"></span>
-      <button type="button" id="closeViewerBtn" class="primary">Close</button>
-    </div>
-  </dialog>
-
-  <!-- Room picker -->
-  <dialog id="rooms">
-    <div class="rooms">
-      <h2>Choose a board</h2>
-      <div id="roomGrid" class="room-grid"></div>
-      <button id="closeRoomsBtn">Close</button>
-    </div>
-  </dialog>
-
-  <!-- Starter packs -->
-  <dialog id="starters">
-    <form id="startersForm" class="starters" method="dialog">
-      <h2>Add starter jobs</h2>
-      <p class="hint">Ready-made repeating jobs. Untick any you don't want. Jobs already on your board are skipped.</p>
-      <div id="starterList"></div>
-      <div class="actions">
-        <span class="spacer"></span>
-        <button type="button" id="closeStartersBtn">Cancel</button>
-        <button type="submit" class="primary" id="addStartersBtn">Add jobs</button>
-      </div>
-    </form>
+  <!-- Snack check-in -->
+  <dialog id="snackFlow">
+    <div class="sheet" id="snackSheet"></div>
   </dialog>
 
   <!-- Menu -->
   <dialog id="menu">
-    <div class="menu">
-      <button id="startersBtn">Add starter jobs</button>
-      <button id="clearDoneBtn">Clear finished jobs</button>
+    <div class="sheet menu">
       <button id="signOutBtn">Sign out</button>
       <button id="closeMenuBtn">Close</button>
     </div>
@@ -179,8 +172,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js"></script>
   <script src="config.js"></script>
-  <script src="starter-packs.js?v=10"></script>
-  <!-- Bump ?v= when these files change, so browsers never mix old and new copies. -->
-  <script src="app.js?v=10"></script>
+  <script src="recipes.js?v=20"></script>
+  <script src="app.js?v=20"></script>
 </body>
 </html>
