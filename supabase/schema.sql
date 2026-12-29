@@ -14,6 +14,7 @@ create table if not exists public.recipes (
   method      jsonb not null default '[]'::jsonb,
   notes       text not null default '',
   source_url  text not null default '',
+  minutes     int,
   created_at  timestamptz not null default now()
 );
 
@@ -63,3 +64,4 @@ end $$;
 
 -- Added later: link to where a recipe came from.
 alter table public.recipes add column if not exists source_url text not null default '';
+alter table public.recipes add column if not exists minutes int;

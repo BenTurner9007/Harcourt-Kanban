@@ -248,7 +248,7 @@
     pickingDay = day;
     const l = lunchOn(day);
     $("pickerTitle").textContent = `${dayName(day)} ${shortDate(day)}`;
-    const sorted = [...recipes].sort((a, b) => a.name.localeCompare(b.name));
+    const sorted = [...recipes].sort(byTime);
     fill($("pickerRecipes"), ...(sorted.length ? sorted.map((r) => h("button", {
       type: "button", className: "pick", "aria-current": String(l?.recipe_id === r.id),
       onclick: () => { setLunch(day, { recipe_id: r.id, label: "", eaten: false }); $("picker").close(); }
@@ -286,20 +286,46 @@
 
   // ---------- Recipes ----------
 
+  // Time groups: quick lunches first.
+  const TIME_GROUPS = [
+    { id: "quick", label: "15 min or less", test: (m) => m != null && m <= 15 },
+    { id: "mid", label: "16 to 30 min", test: (m) => m > 15 && m <= 30 },
+    { id: "long", label: "Over 30 min", test: (m) => m > 30 },
+    { id: "unknown", label: "Time not set", test: (m) => m == null }
+  ];
+  const timeGroup = (r) => TIME_GROUPS.find((g) => g.test(r.minutes ?? null));
+  const byTime = (a, b) => (a.minutes ?? 9999) - (b.minutes ?? 9999) || a.name.localeCompare(b.name);
+  let timeFilter = localGet("lunchbox-time") || "all";
+
   function recipeTags(r) {
-    return [`Makes ${r.portions}`, `Keeps ${r.keeps_days} days`, r.freezes ? "❄️ Freezes" : null, r.cool_bag ? "🧊 Cool bag" : null].filter(Boolean);
+    return [`Makes ${r.portions}`, r.minutes ? `⏱ ${r.minutes} min` : null, `Keeps ${r.keeps_days} day${r.keeps_days === 1 ? "" : "s"}`, r.freezes ? "❄️ Freezes" : null, r.cool_bag ? "🧊 Cool bag" : null].filter(Boolean);
   }
 
   function renderRecipes() {
     const days = weekDays();
-    const sorted = [...recipes].sort((a, b) => a.name.localeCompare(b.name));
-    fill($("recipeList"), ...(sorted.length ? sorted.map((r) => {
+    const chips = [{ id: "all", label: "All" }, ...TIME_GROUPS.slice(0, 3)];
+    fill($("timeChips"), ...chips.map((c) => h("button", {
+      type: "button", "aria-pressed": String(timeFilter === c.id),
+      onclick: () => { timeFilter = c.id; localSet("lunchbox-time", c.id); renderRecipes(); }
+    }, c.id === "quick" ? "⚡ " + c.label : c.label)));
+    $("timeChips").hidden = !recipes.length;
+
+    const card = (r) => {
       const n = days.filter((d) => lunchOn(d)?.recipe_id === r.id).length;
-      return h("article", { className: "recipe", onclick: () => openView(r) },
+      return h("article", { className: "recipe " + timeGroup(r).id, onclick: () => openView(r) },
         h("div", { className: "name" }, r.name),
         h("div", { className: "tags" }, ...recipeTags(r).map((t) => h("span", {}, t)),
           n ? h("span", {}, `📅 ${n}× this week`) : null));
-    }) : [h("div", { className: "empty-state" }, "No recipes yet. Tap + to add one, or start with a few simple batch-cook lunches.")]));
+    };
+    const groups = TIME_GROUPS
+      .filter((g) => timeFilter === "all" || g.id === timeFilter)
+      .map((g) => [g, recipes.filter((r) => timeGroup(r) === g).sort(byTime)])
+      .filter(([, list]) => list.length);
+    fill($("recipeList"), ...(groups.length ? groups.flatMap(([g, list]) => [
+      h("h3", { className: "group-head" }, g.label, h("small", {}, `${list.length}`)), ...list.map(card)])
+      : [h("div", { className: "empty-state" }, recipes.length
+          ? "No recipes in this time group yet."
+          : "No recipes yet. Tap + to add one, or start with a few simple batch-cook lunches.")]));
     $("starterRecipesBtn").hidden = recipes.length > 0;
   }
 
@@ -315,6 +341,7 @@
     $("rMethod").value = (r?.method || []).join("\n");
     $("rNotes").value = r?.notes || "";
     $("rSource").value = r?.source_url || "";
+    $("rMinutes").value = r?.minutes || "";
     $("recipeDelete").hidden = !r;
     $("recipeEditor").showModal();
     if (!r) $("rName").focus();
@@ -337,7 +364,8 @@
       ingredients: lines($("rIngredients").value),
       method: lines($("rMethod").value),
       notes: $("rNotes").value.trim(),
-      source_url: safeUrl($("rSource").value.trim())
+      source_url: safeUrl($("rSource").value.trim()),
+      minutes: $("rMinutes").value ? clampInt($("rMinutes").value, 1, 600, null) : null
     };
     save("recipes", row, () => { recipes = recipes.filter((r) => r.id !== row.id).concat(row); });
   }
