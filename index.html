@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap">
   <!-- Bump ?v= when these files change, so browsers never mix old and new copies. -->
-  <link rel="stylesheet" href="style.css?v=22">
+  <link rel="stylesheet" href="style.css?v=23">
 </head>
 <body>
   <header class="topbar">
@@ -83,6 +83,14 @@
         <h3>What I've noticed</h3>
         <ul id="insightList" class="insights"></ul>
       </div>
+      <div class="panel tip-card">
+        <h3>💡 Craving tip</h3>
+        <div id="tipBody"></div>
+        <div class="tip-actions">
+          <button id="nextTipBtn" class="btn quiet">Another tip</button>
+          <button id="allTipsBtn" class="btn quiet">See all tips</button>
+        </div>
+      </div>
       <div class="panel">
         <h3>My planned snacks</h3>
         <p class="hint">Snacks you're happy to have when you're genuinely hungry. Part of the plan, not a slip.</p>
@@ -96,6 +104,31 @@
       <div class="panel">
         <h3>Recent check-ins</h3>
         <ul id="cravingLog" class="log"></ul>
+      </div>
+    </section>
+
+    <!-- Shopping list -->
+    <section id="view-shop" class="view" hidden>
+      <div class="view-head">
+        <button id="shopPrev" class="nav-btn" aria-label="Previous week">‹</button>
+        <div class="view-title">
+          <h2>Shopping</h2>
+          <p id="shopRange" class="sub"></p>
+        </div>
+        <button id="shopNext" class="nav-btn" aria-label="Next week">›</button>
+      </div>
+      <div id="shopStats" class="stats-row"></div>
+      <div id="shopList" class="shop-list"></div>
+      <div class="panel">
+        <h3>Add something</h3>
+        <div class="add-row">
+          <input id="newShopItem" maxlength="80" placeholder="e.g. Milk" enterkeyhint="done">
+          <button id="addShopBtn" class="btn dark">Add</button>
+        </div>
+      </div>
+      <div class="row-buttons">
+        <button id="shareShopBtn" class="btn">Share or copy list</button>
+        <button id="clearTicksBtn" class="btn quiet">Untick all</button>
       </div>
     </section>
 
@@ -115,6 +148,7 @@
   <nav id="tabbar" class="tabbar" hidden>
     <button data-view="lunches" aria-current="true"><span class="ico">🍱</span>Lunches</button>
     <button data-view="snacks"><span class="ico">🍎</span>Snacks</button>
+    <button data-view="shop"><span class="ico">🛒</span>Shop</button>
     <button data-view="recipes"><span class="ico">📖</span>Recipes</button>
   </nav>
 
@@ -190,6 +224,16 @@
     <div class="sheet" id="snackSheet"></div>
   </dialog>
 
+  <!-- All craving tips -->
+  <dialog id="tipsDialog">
+    <div class="sheet">
+      <h2>Craving tips</h2>
+      <p class="hint">General habit tips, not medical advice. Edit them in tips.js.</p>
+      <div id="allTips" class="all-tips"></div>
+      <div class="actions"><span class="spacer"></span><button type="button" id="closeTipsBtn" class="primary">Close</button></div>
+    </div>
+  </dialog>
+
   <!-- Menu -->
   <dialog id="menu">
     <div class="sheet menu">
@@ -200,7 +244,8 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js"></script>
   <script src="config.js"></script>
-  <script src="recipes.js?v=22"></script>
-  <script src="app.js?v=22"></script>
+  <script src="recipes.js?v=23"></script>
+  <script src="tips.js?v=23"></script>
+  <script src="app.js?v=23"></script>
 </body>
 </html>

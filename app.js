@@ -458,6 +458,168 @@
     if (rows.length) await save("recipes", rows, () => { recipes = recipes.concat(rows); });
   }
 
+  // ---------- Shopping list ----------
+  // Built from this week's planned recipes, in whole batches (matching the prep list).
+
+  const UNITS = "kg|g|ml|l|litres?|liters?|tsp|tbsp|tins?|cans?|cloves?|cups?|packs?|packets?|bags?|bunch(?:es)?|handfuls?|slices?";
+  const LEAD = new RegExp(`^\\s*(\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d+(?:\\.\\d+)?\\s?[½¼¾⅓⅔⅛]|[½¼¾⅓⅔⅛]|\\d+(?:\\.\\d+)?)(\\s*)(?:(${UNITS})\\b)?\\s*(.*)$`, "i");
+  const CUPBOARD = /\b(salt|pepper|oil|paprika|cumin|chilli powder|chilli flakes|oregano|soy sauce|spices?|stock cubes?|vinegar|herbs|seasoning|mustard|honey|sugar|flour|cinnamon|turmeric|curry powder)\b/i;
+  const METRIC = /^(g|kg|ml|l)$/i;
+  const SPOONS = /^(tsp|tbsp|cups?)$/i;
+
+  function parseQty(q) {
+    q = q.trim();
+    let m;
+    if ((m = q.match(/^(\d+)\s+(\d+)\/(\d+)$/))) return +m[1] + m[2] / m[3];
+    if ((m = q.match(/^(\d+)\/(\d+)$/))) return m[1] / m[2];
+    if ((m = q.match(/^(\d+(?:\.\d+)?)?\s?([½¼¾⅓⅔⅛])$/))) return (m[1] ? +m[1] : 0) + FRACS[m[2]];
+    return +q;
+  }
+  const unitKey = (u) => { u = (u || "").toLowerCase(); if (/^(l|litres?|liters?)$/.test(u)) return "l"; return u.replace(/(es|s)$/, (x) => (u === "tbsp" ? x : "")); };
+  const shopKey = () => "lunchbox-shop-" + weekStart;
+  function shopState() { try { return { ticked: [], extras: [], ...JSON.parse(localGet(shopKey())) }; } catch { return { ticked: [], extras: [] }; } }
+  function saveShopState(st) { localSet(shopKey(), JSON.stringify(st)); }
+
+  // "2 peppers" -> "pepper", so "1 pepper" and "2 peppers" add up. Works on the last word
+  // before any "(", "," or " or " ("red onions" -> "red onion").
+  function onHead(name, fn) {
+    const m = name.match(/^(.*?)(\s*(?:\(|,|\bor\b).*)?$/);
+    return m[1].replace(/(\w+)$/, fn) + (m[2] || "");
+  }
+  const singular = (name) => onHead(name, (w) => (/\w{3,}s$/.test(w) && !/ss$/.test(w) ? w.slice(0, -1) : w));
+  const plural = (name) => onHead(name, (w) => (/s$/.test(w) ? w : /(x|ch|sh)$/.test(w) ? w + "es" : w + "s"));
+
+  function buildShopping() {
+    const need = new Map();                      // recipe -> portions needed this week
+    for (const d of weekDays()) {
+      const r = recipeById(lunchOn(d)?.recipe_id);
+      if (r) need.set(r, (need.get(r) || 0) + 1);
+    }
+    const items = new Map();                     // key -> { text parts, sources }
+    const add = (key, make, src, cupboard) => {
+      const it = items.get(key) || { key, cupboard, sources: new Set(), ...make() };
+      it.sources.add(src);
+      items.set(key, it);
+      return it;
+    };
+    for (const [r, n] of need) {
+      const f = Math.ceil(n / (r.portions || 1));   // whole batches
+      const src = r.name;
+      for (const raw of r.ingredients || []) {
+        const line = raw.trim();
+        const m = line.match(LEAD);
+        const unit = m?.[3] || "";
+        const name = m?.[4] || "";
+        const cupboard = CUPBOARD.test(line) && (!m || /^(tsp|tbsp)$/i.test(unit));
+        if (m && name && !/\d/.test(name)) {
+          // Simple "250g rice" style line: add up across recipes.
+          const key = "q:" + unitKey(unit) + "|" + singular(name).toLowerCase();
+          const it = add(key, () => ({ total: 0, unit, sep: m[2], name: unit ? name : singular(name) }), src, cupboard);
+          it.total += parseQty(m[1]) * f;
+        } else {
+          const text = scaleLine(line, f).map((x) => (typeof x === "string" ? x : x.textContent)).join("");
+          add("t:" + text.toLowerCase(), () => ({ text }), src, cupboard);
+        }
+      }
+    }
+    const list = [...items.values()].map((it) => ({
+      ...it,
+      label: it.text || (niceNumber(SPOONS.test(it.unit) || METRIC.test(it.unit) || /^(kg|l|litres?|liters?)$/i.test(it.unit) ? it.total : Math.ceil(it.total - 0.01), it.unit) + (it.unit ? (METRIC.test(it.unit) && !it.sep ? "" : " ") + it.unit : "") + " " + (!it.unit && Math.ceil(it.total - 0.01) > 1 ? plural(it.name) : it.name)),
+      sources: [...it.sources]
+    }));
+    list.sort((a, b) => (a.name || a.text).localeCompare(b.name || b.text));
+    return { need, buy: list.filter((i) => !i.cupboard), cupboard: list.filter((i) => i.cupboard) };
+  }
+
+  function renderShop() {
+    const days = weekDays();
+    $("shopRange").textContent = `${shortDate(days[0])} – ${shortDate(days[days.length - 1])}`;
+    const { need, buy, cupboard } = buildShopping();
+    const st = shopState();
+    const ticked = new Set(st.ticked);
+
+    const row = (key, label, sub, removable) => {
+      const box = h("input", { type: "checkbox", checked: ticked.has(key), "aria-label": label });
+      const el = h("label", { className: "shop-item" + (ticked.has(key) ? " got" : "") },
+        box, h("span", { className: "txt" }, h("b", {}, label), sub ? h("small", {}, sub) : null),
+        removable ? h("button", { type: "button", className: "x", "aria-label": "Remove " + label, onclick: (e) => {
+          e.preventDefault();
+          const s2 = shopState(); s2.extras = s2.extras.filter((x) => "x:" + x.id !== key); s2.ticked = s2.ticked.filter((k) => k !== key);
+          saveShopState(s2); renderShop();
+        } }, "×") : null);
+      box.onchange = () => {
+        const s2 = shopState();
+        s2.ticked = box.checked ? [...new Set([...s2.ticked, key])] : s2.ticked.filter((k) => k !== key);
+        saveShopState(s2); renderShop();
+      };
+      return el;
+    };
+    const forText = (it) => "for " + it.sources.join(", ");
+    const group = (title, hint, rows) => rows.length ? h("section", { className: "shop-group" }, h("h3", {}, title), hint ? h("p", { className: "hint" }, hint) : null, ...rows) : null;
+
+    const recipeHint = [...need].map(([r, n]) => {
+      const batches = Math.ceil(n / (r.portions || 1)), spare = batches * (r.portions || 1) - n;
+      return `${r.name}: ${batches > 1 ? batches + " batches" : "1 batch"} for ${n} lunch${n > 1 ? "es" : ""}` + (spare ? ` (${spare} spare${r.freezes ? " to freeze" : ""})` : "");
+    }).join(" · ");
+    const extras = st.extras.map((x) => row("x:" + x.id, x.name, null, true));
+    const snackRows = [...snacks].sort((a, b) => a.name.localeCompare(b.name)).map((x) => row("s:" + x.id, x.name, null, false));
+    const all = [...buy, ...cupboard].map((i) => i.key).concat(st.extras.map((x) => "x:" + x.id));
+    const got = all.filter((k) => ticked.has(k)).length;
+
+    fill($("shopStats"),
+      all.length ? h("span", { className: "stat" + (got === all.length ? " win" : "") }, h("b", {}, `${got}/${all.length}`), "in the trolley") : null);
+    fill($("shopList"),
+      need.size ? null : h("div", { className: "empty-state" }, "No recipes planned for this week yet. Plan some lunches and your shopping list builds itself.",
+        h("br"), h("button", { type: "button", className: "btn", style: "margin-top:10px", onclick: () => switchView("lunches") }, "Plan lunches")),
+      group("🛒 To buy", need.size ? recipeHint : null, buy.map((i) => row(i.key, i.label, forText(i)))),
+      group("🫙 Check the cupboard", "Oils, spices and sauces. You probably have these.", cupboard.map((i) => row(i.key, i.label, forText(i)))),
+      group("➕ Extras", null, extras),
+      group("🍎 Planned snacks", "Only if you're running low.", snackRows),
+      h("p", { className: "hint", style: "text-align:center" }, "💡 Eat before you shop, and stick to the list."));
+    $("clearTicksBtn").hidden = !ticked.size;
+    $("shareShopBtn").hidden = !all.length;
+  }
+
+  function addShopItem() {
+    const name = $("newShopItem").value.trim();
+    if (!name) return;
+    const st = shopState();
+    st.extras.push({ id: uuid(), name });
+    saveShopState(st);
+    $("newShopItem").value = "";
+    renderShop();
+  }
+
+  async function shareShop() {
+    const { buy, cupboard } = buildShopping();
+    const st = shopState(), ticked = new Set(st.ticked);
+    const lines = (list) => list.filter((i) => !ticked.has(i.key)).map((i) => "• " + i.label);
+    const extras = st.extras.filter((x) => !ticked.has("x:" + x.id)).map((x) => "• " + x.name);
+    const text = [`Shopping, w/c ${shortDate(weekStart)}`, "", ...lines(buy), ...extras,
+      ...(cupboard.length ? ["", "Check the cupboard:", ...lines(cupboard)] : [])].join("\n");
+    try {
+      if (navigator.share) await navigator.share({ title: "Shopping list", text });
+      else { await navigator.clipboard.writeText(text); alert("Shopping list copied. Paste it anywhere."); }
+    } catch (e) {
+      if (e.name !== "AbortError") { try { await navigator.clipboard.writeText(text); alert("Shopping list copied."); } catch { alert(text); } }
+    }
+  }
+
+  // ---------- Craving tips ----------
+
+  const TIPS = window.LUNCHBOX_CRAVING_TIPS || [];
+  let tipOffset = 0;
+  function renderTip() {
+    if (!TIPS.length) return;
+    const dayNo = Math.floor(fromIso(today()) / 86400000);
+    const t = TIPS[(((dayNo + tipOffset) % TIPS.length) + TIPS.length) % TIPS.length];
+    fill($("tipBody"), h("b", {}, t.title), h("p", {}, t.body));
+  }
+  function openAllTips() {
+    fill($("allTips"), ...TIPS.map((t) => h("div", {}, h("b", {}, t.title), h("p", {}, t.body))));
+    $("tipsDialog").showModal();
+  }
+
   // ---------- Snacks ----------
 
   const FEELINGS = {
@@ -608,6 +770,14 @@
 
     if (flow.step === "wait") {
       const total = CFG.CRAVING_WAIT_MINUTES * 60000;
+      const ideas = (window.LUNCHBOX_FEELING_IDEAS || {})[flow.feeling] || [f.ideas];
+      if (flow.idea == null) flow.idea = Math.floor(Math.random() * ideas.length);
+      const ideaText = h("span", {}, "👉 " + ideas[flow.idea % ideas.length]);
+      const tipBox = h("div", { className: "tip" }, h("b", {}, f.tip), h("span", {}, "💧 Drink a glass of water first."), ideaText,
+        ideas.length > 1 ? h("button", { type: "button", className: "btn quiet idea-btn", onclick: () => {
+          flow.idea = (flow.idea + 1) % ideas.length; storeFlow();
+          ideaText.textContent = "👉 " + ideas[flow.idea];
+        } }, "Another idea") : null);
       const C = 2 * Math.PI * 80;
       const ring = h("div", { className: "timer" });
       ring.innerHTML = `<svg viewBox="0 0 190 190" aria-hidden="true"><circle class="track" cx="95" cy="95" r="80"/><circle class="ring" cx="95" cy="95" r="80" stroke-dasharray="${C}" stroke-dashoffset="0"/></svg>`;
@@ -624,7 +794,7 @@
       };
       fill(sheet, 
         h("h2", {}, `${f.emoji} ${f.name}`),
-        h("div", { className: "tip" }, h("b", {}, f.tip), h("span", {}, "💧 Drink a glass of water first."), h("span", {}, f.ideas)),
+        tipBox,
         ring,
         h("p", { className: "hint", style: "text-align:center" }, `Give it ${CFG.CRAVING_WAIT_MINUTES} minutes. You can leave the app, and the timer keeps going.`),
         h("div", { className: "choices" },
@@ -682,20 +852,34 @@
 
   // ---------- Views ----------
 
+  function switchView(v) {
+    view = v; localSet("lunchbox-view", view); render(); window.scrollTo(0, 0);
+  }
+
   function render() {
-    for (const v of ["lunches", "snacks", "recipes"]) $("view-" + v).hidden = v !== view;
+    for (const v of ["lunches", "snacks", "shop", "recipes"]) $("view-" + v).hidden = v !== view;
     for (const b of $("tabbar").children) b.setAttribute("aria-current", String(b.dataset.view === view));
     $("addRecipeBtn").hidden = view !== "recipes";
     if (view === "lunches") renderLunches();
-    if (view === "snacks") renderSnacks();
+    if (view === "snacks") { renderSnacks(); renderTip(); }
     if (view === "recipes") renderRecipes();
+    if (view === "shop") renderShop();
   }
 
   function wire() {
     weekStart = mondayOf(new Date());
     $("appName").textContent = CFG.APP_NAME || "Lunchbox";
     document.title = CFG.APP_NAME || "Lunchbox";
-    for (const b of $("tabbar").children) b.onclick = () => { view = b.dataset.view; localSet("lunchbox-view", view); render(); window.scrollTo(0, 0); };
+    for (const b of $("tabbar").children) b.onclick = () => switchView(b.dataset.view);
+    $("shopPrev").onclick = () => { weekStart = addDays(weekStart, -7); render(); };
+    $("shopNext").onclick = () => { weekStart = addDays(weekStart, 7); render(); };
+    $("addShopBtn").onclick = addShopItem;
+    $("newShopItem").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); addShopItem(); } };
+    $("shareShopBtn").onclick = shareShop;
+    $("clearTicksBtn").onclick = () => { const st = shopState(); st.ticked = []; saveShopState(st); renderShop(); };
+    $("nextTipBtn").onclick = () => { tipOffset++; renderTip(); };
+    $("allTipsBtn").onclick = openAllTips;
+    $("closeTipsBtn").onclick = () => $("tipsDialog").close();
 
     $("prevWeek").onclick = () => { weekStart = addDays(weekStart, -7); render(); };
     $("nextWeek").onclick = () => { weekStart = addDays(weekStart, 7); render(); };
