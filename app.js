@@ -225,9 +225,10 @@
         const batches = Math.ceil(ds.length / (r.portions || 1));
         const spare = batches * (r.portions || 1) - ds.length;
         const freeze = ds.filter((d) => fridgeWarning(d, r) && r.freezes);
-        return h("div", { className: "prep-item" },
+        return h("div", { className: "prep-item tap", onclick: () => openView(r, ds.length) },
           h("b", {}, `${r.name} × ${ds.length}`),
           h("span", {}, `${batches} batch${batches > 1 ? "es" : ""} (makes ${r.portions})` + (spare ? ` · ${spare} spare portion${spare > 1 ? "s" : ""}` : "")),
+          h("span", {}, `Tap for quantities for ${ds.length}`),
           freeze.length ? h("span", {}, "❄️ Freeze for " + freeze.map((d) => dayName(d, "short")).join(", ")) : null);
       })
     );
@@ -294,7 +295,7 @@
     const sorted = [...recipes].sort((a, b) => a.name.localeCompare(b.name));
     fill($("recipeList"), ...(sorted.length ? sorted.map((r) => {
       const n = days.filter((d) => lunchOn(d)?.recipe_id === r.id).length;
-      return h("article", { className: "recipe", onclick: () => openRecipe(r) },
+      return h("article", { className: "recipe", onclick: () => openView(r) },
         h("div", { className: "name" }, r.name),
         h("div", { className: "tags" }, ...recipeTags(r).map((t) => h("span", {}, t)),
           n ? h("span", {}, `📅 ${n}× this week`) : null));
@@ -313,6 +314,7 @@
     $("rIngredients").value = (r?.ingredients || []).join("\n");
     $("rMethod").value = (r?.method || []).join("\n");
     $("rNotes").value = r?.notes || "";
+    $("rSource").value = r?.source_url || "";
     $("recipeDelete").hidden = !r;
     $("recipeEditor").showModal();
     if (!r) $("rName").focus();
@@ -334,9 +336,79 @@
       cool_bag: $("rCoolBag").checked,
       ingredients: lines($("rIngredients").value),
       method: lines($("rMethod").value),
-      notes: $("rNotes").value.trim()
+      notes: $("rNotes").value.trim(),
+      source_url: safeUrl($("rSource").value.trim())
     };
     save("recipes", row, () => { recipes = recipes.filter((r) => r.id !== row.id).concat(row); });
+  }
+
+  // ---------- Recipe card + portion scaling ----------
+
+  const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : "");
+  const FRACS = { "½": 1 / 2, "¼": 1 / 4, "¾": 3 / 4, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": 1 / 8 };
+  // A quantity: "1 1/2", "1/2", "1½", "½", "1.5" or "250".
+  const QTY = /(?:(\d+)\s+)?(\d+)\/(\d+)|(\d+(?:\.\d+)?)?\s?([½¼¾⅓⅔⅛])|(\d+(?:\.\d+)?)/g;
+
+  function niceNumber(v, unit) {
+    if (/^(g|ml)\b/i.test(unit)) {            // grams and millilitres
+      if (v >= 100) return String(Math.round(v / 10) * 10);
+      if (v >= 20) return String(Math.round(v / 5) * 5);
+      return String(Math.round(v * 2) / 2);
+    }
+    if (/^(kg|l|litre|liter)/i.test(unit)) return String(Math.round(v * 10) / 10);
+    // Everything else (eggs, tins, tsp, tbsp, cups): nearest quarter, as a fraction.
+    const q = Math.max(0.25, Math.round(v * 4) / 4);
+    const whole = Math.floor(q), part = q - whole;
+    const frac = { 0.25: "¼", 0.5: "½", 0.75: "¾" }[part] || "";
+    return (whole ? String(whole) : "") + frac;
+  }
+
+  // Returns the line split into plain text and scaled quantities.
+  function scaleLine(line, f) {
+    const out = [];
+    let last = 0, m;
+    QTY.lastIndex = 0;
+    while ((m = QTY.exec(line))) {
+      const before = line.slice(0, m.index), after = line.slice(m.index + m[0].length);
+      // Leave sizes and temperatures alone: "2 x 400g tins" scales the 2, not the 400.
+      if (/[x×]\s*$/i.test(before) || /mark\s*$/i.test(before) || /^\s*(°|%|cm\b|mm\b|inch|in\b|")/i.test(after)) continue;
+      let v;
+      if (m[3]) v = (m[1] ? +m[1] : 0) + +m[2] / +m[3];
+      else if (m[5]) v = (m[4] ? +m[4] : 0) + FRACS[m[5]];
+      else v = +m[6];
+      if (m.index > last) out.push(line.slice(last, m.index));
+      const lead = m[0].match(/^\s*/)[0];
+      out.push(lead, h("span", { className: "q" }, niceNumber(v * f, after.trim())));
+      last = m.index + m[0].length;
+    }
+    out.push(line.slice(last));
+    return out;
+  }
+
+  let viewing = null, viewCount = 4;
+
+  function openView(r, count) {
+    viewing = r;
+    viewCount = count || r.portions || 4;
+    $("vName").textContent = r.name;
+    fill($("vTags"), ...recipeTags(r).slice(1).map((t) => h("span", {}, t)));
+    fill($("vMethod"), ...(r.method || []).map((x) => h("li", {}, x)));
+    $("vNotes").textContent = r.notes || "";
+    $("vNotes").hidden = !r.notes;
+    $("vSource").hidden = !safeUrl(r.source_url || "");
+    if (r.source_url) $("vSource").href = safeUrl(r.source_url);
+    renderView();
+    if (!$("recipeView").open) $("recipeView").showModal();
+  }
+
+  function renderView() {
+    const r = viewing, base = r.portions || 1, f = viewCount / base;
+    $("vCount").textContent = String(viewCount);
+    $("vMinus").disabled = viewCount <= 1;
+    $("vScaleNote").textContent = f === 1 ? `As written (makes ${base})` : `Scaled from ${base} portions (×${Math.round(f * 100) / 100})`;
+    const ings = r.ingredients || [];
+    fill($("vIngredients"), ...(ings.length ? ings.map((x) => h("li", {}, scaleLine(x, f)))
+      : [h("li", {}, "No ingredients added yet.")]));
   }
 
   function deleteRecipe() {
@@ -610,6 +682,10 @@
 
     $("addRecipeBtn").onclick = () => openRecipe(null);
     $("starterRecipesBtn").onclick = addStarterRecipes;
+    $("vMinus").onclick = () => { viewCount = Math.max(1, viewCount - 1); renderView(); };
+    $("vPlus").onclick = () => { viewCount = Math.min(40, viewCount + 1); renderView(); };
+    $("vClose").onclick = () => $("recipeView").close();
+    $("vEdit").onclick = () => { $("recipeView").close(); openRecipe(viewing); };
     $("recipeCancel").onclick = () => $("recipeEditor").close();
     $("recipeDelete").onclick = deleteRecipe;
     $("recipeForm").onsubmit = (e) => { e.preventDefault(); saveRecipe(); $("recipeEditor").close(); };

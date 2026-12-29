@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600..800&display=swap">
   <!-- Bump ?v= when these files change, so browsers never mix old and new copies. -->
-  <link rel="stylesheet" href="style.css?v=20">
+  <link rel="stylesheet" href="style.css?v=21">
 </head>
 <body>
   <header class="topbar">
@@ -132,6 +132,31 @@
     </div>
   </dialog>
 
+  <!-- Recipe card (read, with portion scaling) -->
+  <dialog id="recipeView">
+    <div class="sheet">
+      <h2 id="vName"></h2>
+      <div id="vTags" class="tag-row"></div>
+      <div class="scaler">
+        <button type="button" id="vMinus" class="nav-btn" aria-label="Fewer portions">−</button>
+        <div class="scaler-mid"><b id="vCount">4</b><span>portions</span></div>
+        <button type="button" id="vPlus" class="nav-btn" aria-label="More portions">+</button>
+      </div>
+      <p id="vScaleNote" class="hint scale-note"></p>
+      <h3 class="mini">Ingredients</h3>
+      <ul id="vIngredients" class="ingredients"></ul>
+      <h3 class="mini">Method</h3>
+      <ol id="vMethod" class="method"></ol>
+      <p id="vNotes" class="hint"></p>
+      <a id="vSource" class="source-link" target="_blank" rel="noopener">View original recipe ↗</a>
+      <div class="actions">
+        <button type="button" id="vEdit">Edit</button>
+        <span class="spacer"></span>
+        <button type="button" id="vClose" class="primary">Close</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Recipe editor -->
   <dialog id="recipeEditor">
     <form id="recipeForm" class="sheet" method="dialog">
@@ -148,6 +173,7 @@
       <label>Ingredients <textarea id="rIngredients" rows="5" placeholder="One per line"></textarea></label>
       <label>Method <textarea id="rMethod" rows="5" placeholder="One step per line"></textarea></label>
       <label>Notes <textarea id="rNotes" rows="2" placeholder="Optional"></textarea></label>
+      <label>Link to original <input id="rSource" type="url" inputmode="url" placeholder="https://… (optional)"></label>
       <div class="actions">
         <button type="button" id="recipeDelete" class="danger">Delete</button>
         <span class="spacer"></span>
@@ -172,7 +198,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.min.js"></script>
   <script src="config.js"></script>
-  <script src="recipes.js?v=20"></script>
-  <script src="app.js?v=20"></script>
+  <script src="recipes.js?v=21"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>

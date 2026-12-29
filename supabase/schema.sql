@@ -13,6 +13,7 @@ create table if not exists public.recipes (
   ingredients jsonb not null default '[]'::jsonb,
   method      jsonb not null default '[]'::jsonb,
   notes       text not null default '',
+  source_url  text not null default '',
   created_at  timestamptz not null default now()
 );
 
@@ -59,3 +60,6 @@ begin
                     using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()))', t);
   end loop;
 end $$;
+
+-- Added later: link to where a recipe came from.
+alter table public.recipes add column if not exists source_url text not null default '';

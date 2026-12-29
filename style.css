@@ -282,3 +282,18 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--i
 }
 @media (prefers-color-scheme: dark) { .primary { border-color: #000 !important; box-shadow: 3px 3px 0 #000; } }
 .danger { color: var(--danger); }
+
+/* Recipe card view */
+.tag-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-row span { padding: 4px 10px; border-radius: 999px; background: var(--surface-2); font-size: 13px; font-weight: 700; }
+.scaler { display: flex; align-items: center; justify-content: center; gap: 18px; padding: 6px 0; }
+.scaler-mid { display: grid; justify-items: center; min-width: 90px; }
+.scaler-mid b { font-family: var(--display); font-size: 40px; font-weight: 800; line-height: 1; }
+.scaler-mid span { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.scale-note { text-align: center; margin-top: -8px; }
+.ingredients, .method { margin: 0; padding-left: 22px; display: grid; gap: 6px; }
+.ingredients li { font-weight: 600; }
+.ingredients .q { background: var(--accent); color: var(--accent-text); border-radius: 6px; padding: 0 4px; font-weight: 800; }
+.source-link { color: var(--text); font-weight: 800; }
+.prep-item.tap { cursor: pointer; }
+.prep-item.tap b::after { content: "  ›"; color: var(--muted); }

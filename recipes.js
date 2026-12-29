@@ -1,12 +1,13 @@
 // Starter content for Lunchbox. Edit freely.
 // These are simple batch-cook lunches, not a diet plan.
+// keeps_days = days in the fridge. Cooked rice: eat within 1 day (Food Standards Agency), so freeze the rest.
 
 window.LUNCHBOX_STARTER_RECIPES = [
   {
     name: "Chicken, rice and roast veg box",
-    portions: 4, keeps_days: 3, freezes: true, cool_bag: false,
+    portions: 4, keeps_days: 1, freezes: true, cool_bag: false,
     ingredients: ["4 chicken breasts or 8 thighs", "250g rice", "2 peppers", "1 courgette", "1 red onion", "Olive oil, paprika, garlic"],
-    method: ["Oven on to 200°C", "Chop the veg, toss with oil and paprika, roast 25 min", "Season the chicken and roast alongside, 20 to 25 min", "Cook the rice while everything roasts", "Cool, then split into 4 boxes"]
+    method: ["Oven on to 200°C", "Chop the veg, toss with oil and paprika, roast 25 min", "Season the chicken and roast alongside, 20 to 25 min", "Cook the rice while everything roasts", "Cool the rice quickly (within an hour), then split into 4 boxes", "Fridge tomorrow's box; freeze the rest and defrost each one in the fridge overnight"]
   },
   {
     name: "Lentil and tomato soup",
@@ -22,7 +23,7 @@ window.LUNCHBOX_STARTER_RECIPES = [
   },
   {
     name: "Chilli con carne with rice",
-    portions: 5, keeps_days: 3, freezes: true, cool_bag: false,
+    portions: 5, keeps_days: 1, freezes: true, cool_bag: false,
     ingredients: ["500g lean mince (or soya mince)", "1 onion", "1 pepper", "2 tins chopped tomatoes", "1 tin kidney beans", "Chilli powder, cumin, paprika", "250g rice"],
     method: ["Brown the mince with the onion and pepper", "Add spices, tomatoes and beans", "Simmer 30 min", "Cook the rice", "Cool and split into boxes. Freeze the later days' portions"]
   },
@@ -34,7 +35,7 @@ window.LUNCHBOX_STARTER_RECIPES = [
   },
   {
     name: "Egg fried rice with peas",
-    portions: 4, keeps_days: 2, freezes: true, cool_bag: false,
+    portions: 4, keeps_days: 1, freezes: true, cool_bag: false,
     ingredients: ["250g rice (cooked and cooled)", "4 eggs", "200g frozen peas", "4 spring onions", "Soy sauce", "1 tsp sesame oil"],
     method: ["Cook the rice the day before, or cool it quickly and refrigerate", "Scramble the eggs in a hot pan and set aside", "Fry the rice, peas and spring onions", "Stir the egg back in with soy sauce and sesame oil", "Cool quickly and refrigerate. Reheat until piping hot"]
   }
